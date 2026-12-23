@@ -41,11 +41,11 @@ Tasks:
 
 - Add runtime dependencies: `msgspec`, Typer, `beautifulsoup4`, and `lxml`.
 - Add the catalog, raw archive index, failure log, and processed metadata
-  schemas described in `DESIGN.md`.
+  schemas described in `docs/DESIGN.md`.
 - Create data models for catalog entries, source records, parsed app-builder
   pages, archive records, statuses, timings, and text blocks.
 - Create a manually maintained source catalog from the Moore Burkina seed pages
-  in `DESIGN.md`.
+  in `docs/DESIGN.md`.
 - Represent each seed with language, content type, source URL, expected volume
   range, parser, priority, and notes.
 - Split source-page discovery from app-builder parsing.
