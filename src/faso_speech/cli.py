@@ -111,6 +111,47 @@ def preprocess_segments(
     typer.echo(f"segmentation_jobs={count}")
 
 
+@preprocess_app.command("merge-short")
+def preprocess_merge_short(
+    input_metadata: Annotated[Path, typer.Option("--input-metadata")] = Path(
+        "data/processed/metadata.csv"
+    ),
+    output_metadata: Annotated[Path, typer.Option("--output-metadata")] = Path(
+        "data/processed/metadata_merged.csv"
+    ),
+    output_dir: Annotated[Path, typer.Option("--output-dir")] = Path("data/processed"),
+    report: Annotated[Path | None, typer.Option("--report")] = Path(
+        "data/processed/merge_report.csv"
+    ),
+    language: Annotated[list[str] | None, typer.Option("--language")] = None,
+    content_type: Annotated[list[str] | None, typer.Option("--content-type")] = None,
+    min_duration: float = 1.5,
+    max_gap: float = 0.5,
+    max_duration: float = 30.0,
+    broken_max: float = 0.1,
+    audio_format: Annotated[str, typer.Option("--audio-format")] = "wav",
+    dry_run: bool = False,
+) -> None:
+    """Merge chunks shorter than --min-duration with their neighbours."""
+    from faso_speech.merging import merge_short_chunks
+
+    stats = merge_short_chunks(
+        input_metadata=input_metadata,
+        output_metadata=output_metadata,
+        output_dir=output_dir,
+        report_path=report,
+        min_duration=min_duration,
+        max_gap=max_gap,
+        max_duration=max_duration,
+        broken_max=broken_max,
+        languages=set(language or []),
+        content_types=set(content_type or []),
+        audio_format=audio_format,
+        dry_run=dry_run,
+    )
+    typer.echo(" ".join(f"{key}={value}" for key, value in stats.items()))
+
+
 @app.command()
 def discover(
     catalog_id: Annotated[str, typer.Option("--catalog-id")] = "",
