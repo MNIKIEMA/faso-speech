@@ -4,7 +4,6 @@ import re
 
 from faso_speech.models import Language
 
-
 WORD_PATTERN = re.compile(r"[^\W\d_]+(?:[’'][^\W\d_]+)?", re.UNICODE)
 FRENCH_WORD_PATTERN = re.compile(
     r"\b("
@@ -85,6 +84,72 @@ def looks_french(text: str) -> bool:
         or bool(FRENCH_CONTRACTION_PATTERN.search(text))
         or (bool(FRENCH_ACCENT_PATTERN.search(text)) and not has_moore_specific_text)
     )
+
+
+# French words that are also common Mooré words or particles ("la" focus/and,
+# "ne" with, "sa" finish, "ma" mother, "ka" negation, ...). They carry no
+# signal inside a Mooré record.
+MOORE_HOMOGRAPHS = {"a", "b", "ka", "la", "ma", "me", "n", "ne", "sa", "ta", "to", "ye"}
+EXTRA_FRENCH_GLOSS_WORDS = {
+    "alors",
+    "aussi",
+    "autrement",
+    "cette",
+    "chemin",
+    "encore",
+    "faut",
+    "jamais",
+    "lorsque",
+    "mieux",
+    "moins",
+    "parce",
+    "plus",
+    "puisque",
+    "rien",
+    "sont",
+    "terre",
+    "toujours",
+    "tout",
+    "vaut",
+}
+# Circumflex vowels (â, ê, î, ô, û) also show up in Mooré spellings ("Ând"),
+# so only these accents count as French evidence inside Mooré records.
+FRENCH_ONLY_ACCENT_PATTERN = re.compile(r"[àçéèëïùœ]", re.IGNORECASE)
+# Mooré writes "t’a", "f’", "b’" contractions; only these prefixes are French-only.
+FRENCH_ONLY_CONTRACTION_PATTERN = re.compile(
+    r"\b(?:c|d|j|l|qu)[’'][^\W\d_]+",
+    re.IGNORECASE,
+)
+
+
+def french_gloss_score(text: str) -> tuple[int, int]:
+    """Return (strong, total) French word counts, ignoring Mooré homographs."""
+    words = WORD_PATTERN.findall(text.lower())
+    french = [
+        word
+        for word in words
+        if word not in MOORE_HOMOGRAPHS
+        and (FRENCH_WORD_PATTERN.fullmatch(word) or word in EXTRA_FRENCH_GLOSS_WORDS)
+    ]
+    strong = [word for word in french if word not in WEAK_FRENCH_WORDS]
+    return len(strong), len(french)
+
+
+def looks_french_in_moore(text: str, *, french_neighbour: bool = False) -> bool:
+    """Stricter French check for blocks tagged Mooré by the source page.
+
+    Short gloss fragments ("Autrement dit,", "parce que fort,") have too few
+    words to decide alone, so one strong French word is enough when an
+    adjacent block of the same record is French.
+    """
+    if MOORE_SPECIFIC_PATTERN.search(text):
+        return False
+    strong, total = french_gloss_score(text)
+    if strong >= 2 or total >= 3:
+        return True
+    if FRENCH_ONLY_CONTRACTION_PATTERN.search(text) or FRENCH_ONLY_ACCENT_PATTERN.search(text):
+        return True
+    return french_neighbour and strong >= 1
 
 
 def infer_app_builder_language(
