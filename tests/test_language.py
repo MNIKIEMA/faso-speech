@@ -1,5 +1,10 @@
-from faso_speech.language import infer_app_builder_language, infer_text_language, looks_french
-from faso_speech.extraction import processing_language
+from faso_speech.extraction import processing_language, reclassify_moore_glosses
+from faso_speech.language import (
+    infer_app_builder_language,
+    infer_text_language,
+    looks_french,
+    looks_french_in_moore,
+)
 from faso_speech.scraping.app_builder import parse_text_blocks
 
 
@@ -90,3 +95,46 @@ def test_extraction_trusts_archived_text_language():
 
     assert language == "moore"
     assert review_note == ""
+
+
+def gloss_row(label, start, text, language="moore", record="moore-proverbes-vol1-01-001-006"):
+    return {
+        "chunk_id": f"{record}_{label}",
+        "record_id": record,
+        "start": start,
+        "text": text,
+        "language": language,
+        "review_note": "",
+    }
+
+
+def test_french_gloss_fragment_between_french_blocks_is_relabelled():
+    rows = [
+        gloss_row("6e", 137.0, "C’est encore mieux).", "french"),
+        gloss_row("6f", 138.54, "Autrement dit,"),
+        gloss_row("6g", 139.96, "mieux vaut prévenir que guérir.", "french"),
+        gloss_row("6h", 143.0, "Bas-m goabga,"),
+    ]
+
+    assert reclassify_moore_glosses(rows) == 1
+    assert [row["language"] for row in rows] == ["french", "french", "french", "moore"]
+    assert rows[1]["review_note"] == "language_reclassified:moore->french"
+
+
+def test_moore_with_french_homographs_stays_moore():
+    texts = [
+        "La b wa n yãame tɩ sõyã na n paam-b lame.",
+        "la a pag la a kamba.",
+        "Mam na n tɩ sõsa ne naab la m wa.",
+        "« Ând n maan foo Woto »?",
+        "T’a le yeel-a :",
+        "ka pam ye.",
+    ]
+    for text in texts:
+        assert not looks_french_in_moore(text, french_neighbour=True)
+
+
+def test_moore_fragment_without_french_neighbour_needs_more_evidence():
+    assert not looks_french_in_moore("(La perdrix dit :")
+    assert looks_french_in_moore("(La perdrix dit :", french_neighbour=True)
+    assert looks_french_in_moore("(Lorsque la force emprunte un chemin,")

@@ -4,9 +4,8 @@ import csv
 from pathlib import Path
 
 from faso_speech.audio import cut_audio
-from faso_speech.language import infer_text_language
+from faso_speech.language import infer_text_language, looks_french_in_moore
 from faso_speech.models import RecordStatus
-
 
 METADATA_COLUMNS = [
     "chunk_id",
@@ -78,6 +77,34 @@ def processing_language(text_row: dict[str, str], record: dict[str, str]) -> tup
     if raw_language != inferred_language:
         return inferred_language, f"language_reclassified:{raw_language}->{inferred_language}"
     return inferred_language, ""
+
+
+def reclassify_moore_glosses(rows: list[dict[str, object]]) -> int:
+    """Relabel French gloss blocks that the source page tagged as Mooré.
+
+    ``rows`` are the chunk rows of one or more records. Each record's blocks
+    are read in time order so a block can use its neighbours' language. Rows
+    are updated in place; returns how many were relabelled.
+    """
+    by_record: dict[str, list[dict[str, object]]] = {}
+    for row in rows:
+        by_record.setdefault(str(row["record_id"]), []).append(row)
+
+    changed = 0
+    for record_rows in by_record.values():
+        ordered = sorted(record_rows, key=lambda row: float(row["start"]))
+        original = [row["language"] for row in ordered]
+        for index, row in enumerate(ordered):
+            if not str(row["record_id"]).startswith("moore-") or original[index] != "moore":
+                continue
+            neighbours = original[max(0, index - 1) : index] + original[index + 1 : index + 2]
+            if looks_french_in_moore(str(row["text"]), french_neighbour="french" in neighbours):
+                row["language"] = "french"
+                note = "language_reclassified:moore->french"
+                existing = str(row.get("review_note") or "")
+                row["review_note"] = ";".join(filter(None, [existing, note]))
+                changed += 1
+    return changed
 
 
 def extract_timed(
@@ -163,6 +190,7 @@ def extract_timed(
                 }
             )
 
+    reclassify_moore_glosses(chunk_rows)
     if not dry_run:
         write_csv(output_dir / "metadata.csv", chunk_rows, METADATA_COLUMNS)
     return len(chunk_rows)
