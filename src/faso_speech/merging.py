@@ -118,6 +118,46 @@ def dropped_neighbours(groups: list[Group], dropped: list[dict[str, str]]) -> di
     return flagged
 
 
+# Statuses and note prefixes this step (or extraction) sets on its own. Anything
+# else in an existing metadata_merged.csv came from a reviewer.
+AUTO_STATUSES = {RecordStatus.CANDIDATE.value, RecordStatus.NEEDS_REVIEW.value, ""}
+AUTO_NOTE_PREFIXES = ("language_reclassified:", "short_unmerged", "neighbour_of_dropped:")
+
+
+def is_auto_note(note: str) -> bool:
+    return note.startswith(AUTO_NOTE_PREFIXES)
+
+
+def keep_reviews(output_rows: list[dict[str, object]], previous_rows: list[dict[str, str]]) -> int:
+    """Carry reviewer decisions from a previous metadata_merged.csv.
+
+    Matching is by chunk_id, which only stays the same when the grouping (and
+    so the audio) is unchanged. A reviewer status replaces the computed one;
+    reviewer notes are kept next to the freshly computed automatic notes.
+    Returns how many rows kept something.
+    """
+    previous = {row["chunk_id"]: row for row in previous_rows}
+    kept = 0
+    for row in output_rows:
+        old = previous.get(str(row["chunk_id"]))
+        if old is None:
+            continue
+        human_notes = [
+            note
+            for note in (old.get("review_note") or "").split(";")
+            if note and not is_auto_note(note)
+        ]
+        human_status = old.get("status", "") not in AUTO_STATUSES
+        if not human_notes and not human_status:
+            continue
+        if human_status:
+            row["status"] = old["status"]
+        auto_notes = [note for note in str(row.get("review_note") or "").split(";") if note]
+        row["review_note"] = ";".join(dict.fromkeys(auto_notes + human_notes))
+        kept += 1
+    return kept
+
+
 def merged_chunk_id(group: Group) -> str:
     first = group.rows[0]["chunk_id"]
     if len(group.rows) == 1:
@@ -161,8 +201,12 @@ def merge_short_chunks(
     content_types: set[str] | None = None,
     audio_format: str = "wav",
     dry_run: bool = False,
+    discard_reviews: bool = False,
 ) -> dict[str, int]:
     rows = read_csv(input_metadata)
+    previous_rows = (
+        read_csv(output_metadata) if output_metadata.exists() and not discard_reviews else []
+    )
     by_record: dict[str, list[dict[str, str]]] = defaultdict(list)
     passthrough: list[dict[str, object]] = []
     for row in rows:
@@ -264,6 +308,7 @@ def merge_short_chunks(
                     }
                 )
 
+    stats["reviews_kept"] = keep_reviews(output_rows, previous_rows)
     stats["output"] = len(output_rows)
     if not dry_run:
         write_csv(output_metadata, output_rows, MERGED_COLUMNS)

@@ -78,3 +78,32 @@ def test_neighbours_of_dropped_text_are_flagged_but_not_of_stray_dots():
     groups, dropped = plan(rows)
     assert labels(groups) == [["a"], ["c"]]
     assert dropped_neighbours(groups, dropped) == {0: ["rec_b"], 1: ["rec_b"]}
+
+
+def test_keep_reviews_carries_reviewer_decisions_but_recomputes_auto_flags():
+    from faso_speech.merging import keep_reviews
+
+    output_rows = [
+        {"chunk_id": "a", "status": "needs_review", "review_note": "neighbour_of_dropped:x"},
+        {"chunk_id": "b", "status": "candidate", "review_note": ""},
+        {"chunk_id": "c", "status": "candidate", "review_note": ""},
+        {"chunk_id": "new", "status": "candidate", "review_note": ""},
+    ]
+    previous_rows = [
+        {"chunk_id": "a", "status": "accepted", "review_note": "neighbour_of_dropped:x;heard it"},
+        # Auto flag from an earlier run that no longer applies: not carried.
+        {"chunk_id": "b", "status": "needs_review", "review_note": "neighbour_of_dropped:old"},
+        {"chunk_id": "c", "status": "candidate", "review_note": "check tone"},
+        {"chunk_id": "gone", "status": "rejected", "review_note": ""},
+    ]
+
+    assert keep_reviews(output_rows, previous_rows) == 2
+    assert output_rows[0] == {
+        "chunk_id": "a",
+        "status": "accepted",
+        "review_note": "neighbour_of_dropped:x;heard it",
+    }
+    assert output_rows[1]["status"] == "candidate"
+    assert output_rows[1]["review_note"] == ""
+    assert output_rows[2] == {"chunk_id": "c", "status": "candidate", "review_note": "check tone"}
+    assert output_rows[3]["status"] == "candidate"
