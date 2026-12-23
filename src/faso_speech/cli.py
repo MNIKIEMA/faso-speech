@@ -131,8 +131,19 @@ def preprocess_merge_short(
     broken_max: float = 0.1,
     audio_format: Annotated[str, typer.Option("--audio-format")] = "wav",
     dry_run: bool = False,
+    discard_reviews: Annotated[
+        bool,
+        typer.Option(
+            "--discard-reviews",
+            help="Ignore statuses and notes already saved in --output-metadata.",
+        ),
+    ] = False,
 ) -> None:
-    """Merge chunks shorter than --min-duration with their neighbours."""
+    """Merge chunks shorter than --min-duration with their neighbours.
+
+    Reviewer statuses and notes already in --output-metadata are kept for every
+    chunk whose chunk_id is unchanged, unless --discard-reviews is given.
+    """
     from faso_speech.merging import merge_short_chunks
 
     stats = merge_short_chunks(
@@ -148,6 +159,7 @@ def preprocess_merge_short(
         content_types=set(content_type or []),
         audio_format=audio_format,
         dry_run=dry_run,
+        discard_reviews=discard_reviews,
     )
     typer.echo(" ".join(f"{key}={value}" for key, value in stats.items()))
 
