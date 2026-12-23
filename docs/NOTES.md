@@ -243,3 +243,11 @@ processed/
   reviewed_chunks/
   metadata.csv
 ```
+
+## Useful
+
+- UVR-MDX-Net Inst used in Nord-TTS for source separation
+- CTC segmentation can be useful for forced alignment to get timestamped text
+- For VAD, Inaspeech works very well
+- We can segment longer audio after alignment and use tool like [segmentanytext](https://github.com/segment-any-text/wtpsplit)
+- This is a must read to understand how to train it for 3 languages: https://github.com/badrex/Ethio-ASR
