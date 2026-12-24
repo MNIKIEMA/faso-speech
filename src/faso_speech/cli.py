@@ -66,6 +66,13 @@ def extract_timed_command(
     start_padding: float = 0.0,
     end_padding: float = 0.0,
     dry_run: bool = False,
+    skip_existing_audio: Annotated[
+        bool,
+        typer.Option(
+            "--skip-existing-audio",
+            help="Reuse already-cut chunk audio files while refreshing text and metadata.csv.",
+        ),
+    ] = False,
 ) -> None:
     count = extract_timed(
         input_index=input_index,
@@ -76,6 +83,7 @@ def extract_timed_command(
         start_padding=start_padding,
         end_padding=end_padding,
         dry_run=dry_run,
+        skip_existing_audio=skip_existing_audio,
     )
     typer.echo(f"candidate_chunks={count}")
 
