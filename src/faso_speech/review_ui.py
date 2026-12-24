@@ -12,9 +12,9 @@ from flask import abort, send_file
 
 from faso_speech.models import RecordStatus
 
-
 REVIEW_COLUMNS = [
     "chunk_id",
+    "text",
     "language",
     "content_type",
     "catalog_id",
@@ -22,7 +22,6 @@ REVIEW_COLUMNS = [
     "duration",
     "status",
     "review_note",
-    "text",
 ]
 STATUS_OPTIONS = [
     RecordStatus.CANDIDATE.value,
@@ -388,8 +387,7 @@ def build_app(metadata_path: Path) -> Dash:
                             dcc.Dropdown(
                                 id="review-status",
                                 options=[
-                                    {"label": status, "value": status}
-                                    for status in STATUS_OPTIONS
+                                    {"label": status, "value": status} for status in STATUS_OPTIONS
                                 ],
                                 clearable=False,
                             ),
