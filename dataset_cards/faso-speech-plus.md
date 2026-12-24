@@ -113,19 +113,23 @@ Same compact schema as `faso-speech`, plus per-row provenance:
 | `duration` | Chunk duration in seconds |
 | `id` | Source-prefixed native identifier, or a generated 16-character hash |
 | `content_type` | Source content type, or `external` when the source doesn't provide one |
+| `speaker_id` | `<source>:<upstream speaker id>`, or null when the source has no speaker labels |
+| `gender` | Speaker gender (`male`/`female`) when the source provides it, otherwise null |
 | `source` | Manifest entry id this row came from (see `MANIFEST` in the build script) |
 | `license` | License string recorded for that source in the manifest |
 | `attribution` | Attribution string recorded for that source in the manifest |
 
 ## Licensing And Attribution
 
-Source licenses differ per entry in the manifest — several are still
-`unknown` and must be confirmed from the original source before this dataset
-is published or used commercially. This is the reason `faso-speech-plus` is
-a separate repo from `faso-speech`: it aggregates third-party data with
-mixed, not-yet-fully-verified licensing, unlike the curated
-`mooreburkina.com`-sourced `faso-speech` corpus.
+Faso Speech Plus aggregates sources under different licenses, so it has no
+single license. Each row records its own terms in the `license`, `source`, and
+`attribution` fields:
 
-Consult the row-level `license`, `source`, and `attribution` fields before use.
-Some included sources do not declare a license and are recorded as `unknown`;
-users are responsible for verifying that their intended use is permitted.
+- `madoss/faso-speech` rows are CC-BY-4.0.
+- Meta Omnilingual ASR Corpus and Google FLEURS rows are CC-BY-4.0.
+- Google WaxalNLP rows are CC-BY-SA-4.0 (share-alike).
+- Several sources do not declare a license and are recorded as `unknown`.
+
+Filter on `license` to keep only the terms your use allows, and credit the
+upstream source of every row you use. Users are responsible for verifying
+that their intended use is permitted.

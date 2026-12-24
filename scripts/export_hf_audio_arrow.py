@@ -37,18 +37,46 @@ TRAINING_COLUMNS = [
     "chunk_id",
     "record_id",
     "content_type",
+    "speaker_id",
+    "gender",
 ]
+SPEAKER_COLUMNS = ("speaker_id", "gender")
+DEFAULT_SPEAKERS_PATH = Path(__file__).resolve().parents[1] / "metadata" / "speakers.csv"
 SEGMENT_START_PADDING = 0.15
 SEGMENT_END_PADDING = 0.25
 MUSIC_START_PADDING = 0.05
 MUSIC_END_PADDING = 0.05
 MAX_INTRA_SEGMENT_GAP = 0.50
 MAX_MUSIC_GAP = 0.05
+GENDER_MIN_SHARE = 0.8
 
 
 def read_metadata(metadata_path: Path) -> list[dict[str, str]]:
     with metadata_path.open(newline="", encoding="utf-8") as metadata_file:
         return list(csv.DictReader(metadata_file))
+
+
+def read_speakers(speakers_path: Path | None) -> dict[str, dict[str, str | None]]:
+    """Map catalog_id to speaker fields, skipping catalogs without a speaker_id."""
+    if speakers_path is None or not speakers_path.exists():
+        return {}
+    speakers: dict[str, dict[str, str]] = {}
+    for row in read_metadata(speakers_path):
+        catalog_id = row.get("catalog_id", "").strip()
+        if catalog_id and row.get("speaker_id", "").strip():
+            speakers[catalog_id] = {
+                column: row.get(column, "").strip() or None for column in SPEAKER_COLUMNS
+            }
+    return speakers
+
+
+def attach_speakers(
+    rows: list[dict[str, str]], speakers: dict[str, dict[str, str | None]]
+) -> list[dict[str, str | None]]:
+    if not speakers:
+        return rows
+    empty = dict.fromkeys(SPEAKER_COLUMNS)
+    return [{**row, **speakers.get(row.get("catalog_id", ""), empty)} for row in rows]
 
 
 def infer_file_column(rows: list[dict[str, str]], file_column: str | None) -> str:
@@ -127,8 +155,24 @@ def read_segments(segments_path: Path) -> list[dict[str, float | str]]:
             end = float(row["end"])
             if end <= start:
                 continue
-            segments.append({"label": label, "start": start, "end": end})
+            gender = (row.get("gender") or "").strip()
+            segments.append({"label": label, "start": start, "end": end, "gender": gender})
     return segments
+
+
+def segments_gender(
+    segments: list[dict[str, float | str]], *, min_share: float = GENDER_MIN_SHARE
+) -> str | None:
+    """Return the dominant inaSpeechSegmenter gender over speech time, if clear enough."""
+    durations = {"male": 0.0, "female": 0.0}
+    for segment in segments:
+        if segment["label"] == "speech" and segment.get("gender") in durations:
+            durations[str(segment["gender"])] += float(segment["end"]) - float(segment["start"])
+    total = sum(durations.values())
+    if total <= 0:
+        return None
+    gender, duration = max(durations.items(), key=lambda item: item[1])
+    return gender if duration / total >= min_share else None
 
 
 def padded_speech_ranges(
@@ -324,6 +368,7 @@ def build_dataset(
     audio_column: str = "audio",
     languages: set[str] | None = None,
     content_types: set[str] | None = None,
+    speakers_path: Path | None = None,
     metadata_columns: list[str] | None = None,
     include_all_metadata: bool = False,
     limit: int = 0,
@@ -334,6 +379,7 @@ def build_dataset(
     music_end_padding: float = MUSIC_END_PADDING,
     max_intra_segment_gap: float = MAX_INTRA_SEGMENT_GAP,
     max_music_gap: float = MAX_MUSIC_GAP,
+    gender_min_share: float = GENDER_MIN_SHARE,
 ) -> Dataset:
     metadata_path = input_dir / metadata_name
     rows = read_metadata(metadata_path)
@@ -348,6 +394,7 @@ def build_dataset(
     )
     if not rows:
         raise SystemExit(f"No matching rows found in {metadata_path}")
+    rows = attach_speakers(rows, read_speakers(speakers_path))
 
     columns: dict[str, list[object]] = {audio_column: []}
     if include_all_metadata:
@@ -373,6 +420,14 @@ def build_dataset(
             max_intra_segment_gap=max_intra_segment_gap,
             max_music_gap=max_music_gap,
         )
+
+        if "gender" in columns and not export_row.get("gender"):
+            segments_path = resolve_segments_path(input_dir, row, audio_path)
+            if segments_path:
+                export_row = {
+                    **export_row,
+                    "gender": segments_gender(read_segments(segments_path), min_share=gender_min_share),
+                }
 
         columns[audio_column].append(payload)
         for column in metadata_columns:
@@ -468,6 +523,26 @@ def parse_args() -> argparse.Namespace:
         "--include-all-metadata",
         action="store_true",
         help="Keep every metadata column instead of the default training columns.",
+    )
+    parser.add_argument(
+        "--speakers",
+        type=Path,
+        default=DEFAULT_SPEAKERS_PATH,
+        help="CSV mapping catalog_id to speaker_id and gender. Default: metadata/speakers.csv.",
+    )
+    parser.add_argument(
+        "--no-speakers",
+        action="store_true",
+        help="Do not add speaker_id and gender columns.",
+    )
+    parser.add_argument(
+        "--gender-min-share",
+        type=float,
+        default=GENDER_MIN_SHARE,
+        help=(
+            "When speakers.csv has no gender, use the inaSpeechSegmenter gender covering at "
+            "least this share of a chunk's speech. Default: 0.8."
+        ),
     )
     parser.add_argument("--limit", type=int, default=0, help="Maximum rows to export. Default: all.")
     parser.add_argument(
@@ -567,6 +642,7 @@ def main() -> None:
         audio_column=args.audio_column,
         languages=set(args.language or []),
         content_types=set(args.content_type or []),
+        speakers_path=None if args.no_speakers else args.speakers,
         metadata_columns=args.column,
         include_all_metadata=args.include_all_metadata,
         limit=args.limit,
@@ -577,6 +653,7 @@ def main() -> None:
         music_end_padding=args.music_end_padding,
         max_intra_segment_gap=args.max_intra_segment_gap,
         max_music_gap=args.max_music_gap,
+        gender_min_share=args.gender_min_share,
     )
     splits = split_dataset(
         dataset,
