@@ -1,6 +1,6 @@
 import csv
 
-import faso_speech.processing.segment_processed as segment_processed
+from faso_speech.processing import segment_processed
 from faso_speech.processing.segment_processed import discover_segmentation_jobs
 
 
@@ -232,7 +232,7 @@ def test_segment_processed_tree_writes_custom_log_for_dry_run(tmp_path, monkeypa
 
 
 def test_run_inaspeechsegmenter_keeps_gender(monkeypatch, tmp_path):
-    import faso_speech.processing.segment as segment
+    from faso_speech.processing import segment
 
     monkeypatch.setattr(
         segment,
@@ -246,4 +246,46 @@ def test_run_inaspeechsegmenter_keeps_gender(monkeypatch, tmp_path):
         ("music", ""),
         ("speech", "female"),
         ("noise", ""),
+    ]
+
+
+def test_segment_processed_tree_forwards_device(tmp_path, monkeypatch):
+    processed = tmp_path / "processed"
+    chunk_audio = processed / "moore" / "contes" / "timed_chunks" / "chunks" / "chunk.wav"
+    chunk_audio.parent.mkdir(parents=True)
+    chunk_audio.write_bytes(b"")
+    metadata = processed / "metadata.csv"
+    with metadata.open("w", newline="", encoding="utf-8") as output_file:
+        writer = csv.DictWriter(
+            output_file,
+            fieldnames=["chunk_audio", "language", "content_type", "chunk_id"],
+        )
+        writer.writeheader()
+        writer.writerow(
+            {
+                "chunk_audio": str(chunk_audio),
+                "language": "moore",
+                "content_type": "contes",
+                "chunk_id": "chunk",
+            }
+        )
+
+    calls: list[tuple[object, str]] = []
+
+    def fake_segmenter(audio_path, *, device="auto"):
+        calls.append((audio_path, device))
+        return [{"label": "speech", "start": 0.0, "end": 1.0, "duration": 1.0, "gender": "male"}]
+
+    monkeypatch.setattr(segment_processed, "audio_duration", lambda _path: 1.0)
+    monkeypatch.setattr(segment_processed, "run_inaspeechsegmenter", fake_segmenter)
+
+    count = segment_processed.segment_processed_tree(processed, device="cpu")
+
+    assert count == 1
+    assert calls == [(chunk_audio, "cpu")]
+    out_csv = processed / "moore" / "contes" / "segments" / "chunk.segments.csv"
+    with out_csv.open(newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert rows == [
+        {"label": "speech", "start": "0.0", "end": "1.0", "duration": "1.0", "gender": "male"}
     ]

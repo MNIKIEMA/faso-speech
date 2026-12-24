@@ -15,6 +15,7 @@ script or metadata file you just touched.
 - [`hf-export.md`](hf-export.md) -- `scripts/export_hf_audio_arrow.py`, building and publishing `madoss/faso-speech`.
 - [`faso-speech-plus.md`](faso-speech-plus.md) -- `scripts/build_faso_speech_plus.py`, the `MANIFEST` of external sources, `madoss/faso-speech-plus`.
 - [`merging.md`](merging.md) -- `src/faso_speech/merging.py`, `preprocess merge-short` grouping, barriers, and overlap flags.
+- [`segmentation.md`](segmentation.md) -- `src/faso_speech/processing/segment.py` and `segment_processed.py`, `preprocess segments` (`OnnxSpeechSegmenter`).
 - [`speakers.md`](speakers.md) -- `metadata/speakers.csv`, speaker identification across both datasets.
 
 Add a new logbook when a new source family or pipeline stage is added, not a
