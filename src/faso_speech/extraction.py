@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 import csv
+import re
 from pathlib import Path
+
+from bs4 import BeautifulSoup
 
 from faso_speech.audio import cut_audio
 from faso_speech.language import infer_text_language, looks_french_in_moore
 from faso_speech.models import RecordStatus
+from faso_speech.parsers.app_builder import extract_node_text
+
+LEADING_ITEM_NUMBER_RE = re.compile(r"^\s*\d+\s*(?=[^\d\s])")
 
 METADATA_COLUMNS = [
     "chunk_id",
@@ -107,6 +113,26 @@ def reclassify_moore_glosses(rows: list[dict[str, object]]) -> int:
     return changed
 
 
+def strip_leading_item_number(text: str) -> str:
+    """Remove unpronounced story/proverb/riddle numbering (e.g. '12 ', '45Artiiɓe')."""
+    return LEADING_ITEM_NUMBER_RE.sub("", text).strip()
+
+
+def load_text_blocks(record: dict[str, str]) -> dict[str, dict[str, str]]:
+    """Load archived text blocks, re-parsing app.html when present to fix inline spans."""
+    text_blocks = {row["label"]: dict(row) for row in read_csv(Path(record["text_path"]))}
+    app_html_path = record.get("app_html_path", "")
+    if app_html_path and Path(app_html_path).is_file():
+        soup = BeautifulSoup(Path(app_html_path).read_text(encoding="utf-8"), "lxml")
+        for node in soup.select("div.txs[id^='T']"):
+            label = str(node.get("id") or "").removeprefix("T")
+            if label in text_blocks:
+                clean = extract_node_text(node)
+                if clean:
+                    text_blocks[label]["text"] = clean
+    return text_blocks
+
+
 def extract_timed(
     *,
     input_index: Path,
@@ -117,6 +143,7 @@ def extract_timed(
     start_padding: float = 0.0,
     end_padding: float = 0.0,
     dry_run: bool = False,
+    skip_existing_audio: bool = False,
 ) -> int:
     index_rows = read_csv(input_index)
     filters = parse_filter(filter_expr)
@@ -133,7 +160,7 @@ def extract_timed(
             continue
 
         timings = read_csv(Path(record["timings_path"]))
-        text_blocks = {row["label"]: row for row in read_csv(Path(record["text_path"]))}
+        text_blocks = load_text_blocks(record)
         base_dir = output_dir / record["language"] / record["content_type"] / "timed_chunks"
         chunk_dir = base_dir / "chunks"
 
@@ -142,24 +169,29 @@ def extract_timed(
             if not text_row or not text_row.get("text"):
                 continue
 
+            cleaned_text = strip_leading_item_number(text_row["text"])
+            if not cleaned_text:
+                continue
+
             chunk_id = f"{record['record_id']}_{index:03d}_{timing['label']}"
             chunk_audio = chunk_dir / f"{chunk_id}.{audio_format}"
             chunk_text = chunk_dir / f"{chunk_id}.txt"
             start = float(timing["start"])
             end = float(timing["end"])
-            language, review_note = processing_language(text_row, record)
+            language, review_note = processing_language({**text_row, "text": cleaned_text}, record)
 
             if not dry_run:
-                cut_audio(
-                    Path(record["audio_path"]),
-                    chunk_audio,
-                    start=start,
-                    end=end,
-                    audio_format=audio_format,
-                    start_padding=start_padding,
-                    end_padding=end_padding,
-                )
-                write_text(chunk_text, text_row["text"])
+                if not (skip_existing_audio and chunk_audio.is_file()):
+                    cut_audio(
+                        Path(record["audio_path"]),
+                        chunk_audio,
+                        start=start,
+                        end=end,
+                        audio_format=audio_format,
+                        start_padding=start_padding,
+                        end_padding=end_padding,
+                    )
+                write_text(chunk_text, cleaned_text)
 
             chunk_rows.append(
                 {
@@ -183,7 +215,7 @@ def extract_timed(
                     "duration": round(end - start, 3),
                     "chunk_audio": str(chunk_audio),
                     "chunk_text": str(chunk_text),
-                    "text": text_row["text"],
+                    "text": cleaned_text,
                     "status": RecordStatus.CANDIDATE.value,
                     "review_note": review_note,
                     "created_at": record["scraped_at"],

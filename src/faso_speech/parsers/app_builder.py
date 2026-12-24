@@ -3,11 +3,10 @@ from __future__ import annotations
 import re
 import urllib.parse
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 
 from faso_speech.language import infer_app_builder_language
 from faso_speech.models import Language, ParsedPage, SourceRecord, TextBlock, Timing
-
 
 TIMING_PATTERN = re.compile(
     r"\{\s*label:\s*['\"](?P<label>[^'\"]+)['\"]\s*,\s*"
@@ -39,12 +38,20 @@ def parse_timings(html: str) -> list[Timing]:
     return timings
 
 
+def extract_node_text(node: Tag) -> str:
+    """Extract readable text from an app-builder block without splitting inline spans."""
+    for br in node.find_all("br"):
+        br.replace_with(" ")
+    return " ".join(node.get_text().split())
+
+
 def parse_text_blocks(html: str, source_language: Language) -> list[TextBlock]:
     soup = BeautifulSoup(html, "lxml")
     blocks = []
     for node in soup.select("div.txs[id^='T']"):
-        label = node.get("id", "").removeprefix("T")
-        text = " ".join(node.get_text(" ", strip=True).split())
+        label = str(node.get("id") or "").removeprefix("T")
+        node_html = str(node)
+        text = extract_node_text(node)
         if not label or not text:
             continue
         blocks.append(
@@ -52,7 +59,7 @@ def parse_text_blocks(html: str, source_language: Language) -> list[TextBlock]:
                 label=label,
                 text=text,
                 language=infer_app_builder_language(
-                    node_html=str(node),
+                    node_html=node_html,
                     text=text,
                     source_language=source_language,
                 ),

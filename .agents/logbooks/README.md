@@ -11,6 +11,7 @@ cuts across Mooré, Dioula and Fulfulde. Splitting by stage mirrors the
 scripts, so "which logbook do I update" has one obvious answer: whichever
 script or metadata file you just touched.
 
+- [`extraction.md`](extraction.md) -- `src/faso_speech/extraction.py` and `parsers/app_builder.py`, timed text extraction and cleaning.
 - [`hf-export.md`](hf-export.md) -- `scripts/export_hf_audio_arrow.py`, building and publishing `madoss/faso-speech`.
 - [`faso-speech-plus.md`](faso-speech-plus.md) -- `scripts/build_faso_speech_plus.py`, the `MANIFEST` of external sources, `madoss/faso-speech-plus`.
 - [`merging.md`](merging.md) -- `src/faso_speech/merging.py`, `preprocess merge-short` grouping, barriers, and overlap flags.
