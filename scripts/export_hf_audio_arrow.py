@@ -15,12 +15,11 @@ import random
 import subprocess
 from pathlib import Path
 
-from dotenv import load_dotenv
-
 import pyarrow as pa
 from datasets import Audio, Dataset, DatasetInfo, Features, Value
 from datasets.dataset_dict import DatasetDict
 from datasets.table import InMemoryTable
+from dotenv import load_dotenv
 
 load_dotenv()
 
@@ -49,6 +48,9 @@ MUSIC_END_PADDING = 0.05
 MAX_INTRA_SEGMENT_GAP = 0.50
 MAX_MUSIC_GAP = 0.05
 GENDER_MIN_SHARE = 0.8
+ALIGNMENT_MIN_SIMILARITY = 0.40
+ALIGNMENT_MIN_LOG_PROB = -3.5
+ALIGNMENT_MIN_DURATION = 0.25
 
 
 def read_metadata(metadata_path: Path) -> list[dict[str, str]]:
@@ -137,7 +139,9 @@ def resolve_segments_path(input_dir: Path, row: dict[str, str], audio_path: Path
     language = row.get("language", "").strip()
     content_type = row.get("content_type", "").strip()
     if chunk_id and language and content_type:
-        candidates.append(input_dir / language / content_type / "segments" / f"{chunk_id}.segments.csv")
+        candidates.append(
+            input_dir / language / content_type / "segments" / f"{chunk_id}.segments.csv"
+        )
     candidates.append(audio_path.with_suffix(".segments.csv"))
 
     for candidate in candidates:
@@ -247,6 +251,72 @@ def merge_ranges(
     return merged
 
 
+def read_alignment_report(alignment_report_path: Path | None) -> dict[str, dict[str, str]]:
+    """Map chunk_id to forced-alignment report row, or return empty dict if absent."""
+    if alignment_report_path is None or not alignment_report_path.is_file():
+        return {}
+    return {
+        row["chunk_id"].strip(): row
+        for row in read_metadata(alignment_report_path)
+        if row.get("chunk_id", "").strip()
+    }
+
+
+def _parse_float(value: str | None) -> float | None:
+    if value is None:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def fallback_ranges_from_alignment(
+    row: dict[str, str],
+    alignment_row: dict[str, str] | None,
+    *,
+    start_padding: float,
+    end_padding: float,
+    min_similarity: float = ALIGNMENT_MIN_SIMILARITY,
+    min_log_prob: float = ALIGNMENT_MIN_LOG_PROB,
+    min_duration: float = ALIGNMENT_MIN_DURATION,
+) -> list[tuple[float, float]]:
+    """Return a chunk-local speech range from forced alignment when segmenter finds no speech."""
+    if not alignment_row:
+        return []
+    aligned_start = _parse_float(alignment_row.get("aligned_start"))
+    aligned_end = _parse_float(alignment_row.get("aligned_end"))
+    similarity = _parse_float(alignment_row.get("char_similarity"))
+    mean_log_prob = _parse_float(alignment_row.get("mean_log_prob"))
+    if aligned_start is None or aligned_end is None or similarity is None or mean_log_prob is None:
+        return []
+    if similarity < min_similarity or mean_log_prob < min_log_prob:
+        return []
+
+    orig_start = _parse_float(row.get("start"))
+    orig_end = _parse_float(row.get("end"))
+    if orig_start is None or orig_end is None:
+        orig_start = _parse_float(alignment_row.get("orig_start"))
+        orig_end = _parse_float(alignment_row.get("orig_end"))
+    if orig_start is None or orig_end is None or orig_end <= orig_start:
+        return []
+    if aligned_end <= orig_start or aligned_start >= orig_end:
+        return []
+
+    chunk_duration = orig_end - orig_start
+    local_start = max(0.0, aligned_start - orig_start)
+    local_end = min(chunk_duration, aligned_end - orig_start)
+    if local_end - local_start < min_duration:
+        return []
+
+    padded_start = max(0.0, local_start - start_padding)
+    padded_end = min(chunk_duration, local_end + end_padding)
+    return [(round(padded_start, 3), round(padded_end, 3))]
+
+
 def export_ranges_from_segments(
     segments_path: Path,
     *,
@@ -280,9 +350,7 @@ def segment_audio_bytes(audio_path: Path, ranges: list[tuple[float, float]]) -> 
     trim_filters = []
     concat_inputs = []
     for index, (start, end) in enumerate(ranges):
-        trim_filters.append(
-            f"[0:a]atrim=start={start}:end={end},asetpts=PTS-STARTPTS[a{index}]"
-        )
+        trim_filters.append(f"[0:a]atrim=start={start}:end={end},asetpts=PTS-STARTPTS[a{index}]")
         concat_inputs.append(f"[a{index}]")
     filter_complex = (
         ";".join(trim_filters)
@@ -326,6 +394,9 @@ def audio_payload(
     music_end_padding: float = MUSIC_END_PADDING,
     max_intra_segment_gap: float = MAX_INTRA_SEGMENT_GAP,
     max_music_gap: float = MAX_MUSIC_GAP,
+    alignment_row: dict[str, str] | None = None,
+    alignment_min_similarity: float = ALIGNMENT_MIN_SIMILARITY,
+    alignment_min_log_prob: float = ALIGNMENT_MIN_LOG_PROB,
 ) -> tuple[dict[str, bytes | str], dict[str, str]]:
     if not apply_segments:
         return {"bytes": audio_path.read_bytes(), "path": Path(relative_path).name}, row
@@ -343,6 +414,15 @@ def audio_payload(
         max_intra_segment_gap=max_intra_segment_gap,
         max_music_gap=max_music_gap,
     )
+    if not export_ranges and alignment_row:
+        export_ranges = fallback_ranges_from_alignment(
+            row,
+            alignment_row,
+            start_padding=segment_start_padding,
+            end_padding=segment_end_padding,
+            min_similarity=alignment_min_similarity,
+            min_log_prob=alignment_min_log_prob,
+        )
     if not export_ranges:
         return {"bytes": audio_path.read_bytes(), "path": Path(relative_path).name}, row
 
@@ -380,6 +460,10 @@ def build_dataset(
     max_intra_segment_gap: float = MAX_INTRA_SEGMENT_GAP,
     max_music_gap: float = MAX_MUSIC_GAP,
     gender_min_share: float = GENDER_MIN_SHARE,
+    alignment_report_path: Path | None = None,
+    use_alignment_fallback: bool = True,
+    alignment_min_similarity: float = ALIGNMENT_MIN_SIMILARITY,
+    alignment_min_log_prob: float = ALIGNMENT_MIN_LOG_PROB,
 ) -> Dataset:
     metadata_path = input_dir / metadata_name
     rows = read_metadata(metadata_path)
@@ -395,6 +479,15 @@ def build_dataset(
     if not rows:
         raise SystemExit(f"No matching rows found in {metadata_path}")
     rows = attach_speakers(rows, read_speakers(speakers_path))
+
+    resolved_alignment_path = (
+        alignment_report_path
+        if alignment_report_path is not None
+        else (input_dir / "alignment_report.csv" if use_alignment_fallback else None)
+    )
+    alignment_by_id = (
+        read_alignment_report(resolved_alignment_path) if use_alignment_fallback else {}
+    )
 
     columns: dict[str, list[object]] = {audio_column: []}
     if include_all_metadata:
@@ -419,6 +512,9 @@ def build_dataset(
             music_end_padding=music_end_padding,
             max_intra_segment_gap=max_intra_segment_gap,
             max_music_gap=max_music_gap,
+            alignment_row=alignment_by_id.get(row.get("chunk_id", "").strip()),
+            alignment_min_similarity=alignment_min_similarity,
+            alignment_min_log_prob=alignment_min_log_prob,
         )
 
         if "gender" in columns and not export_row.get("gender"):
@@ -426,7 +522,9 @@ def build_dataset(
             if segments_path:
                 export_row = {
                     **export_row,
-                    "gender": segments_gender(read_segments(segments_path), min_share=gender_min_share),
+                    "gender": segments_gender(
+                        read_segments(segments_path), min_share=gender_min_share
+                    ),
                 }
 
         columns[audio_column].append(payload)
@@ -498,7 +596,9 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Build an embedded Hugging Face Audio dataset from audio files and metadata.csv."
     )
-    parser.add_argument("input_dir", type=Path, help="Folder containing metadata.csv and audio files.")
+    parser.add_argument(
+        "input_dir", type=Path, help="Folder containing metadata.csv and audio files."
+    )
     parser.add_argument(
         "--metadata-name",
         default="metadata.csv",
@@ -508,7 +608,9 @@ def parse_args() -> argparse.Namespace:
         "--file-column",
         help="Metadata column containing audio paths. Default: auto-detect file_name or chunk_audio.",
     )
-    parser.add_argument("--language", action="append", help="Keep only this language. May be repeated.")
+    parser.add_argument(
+        "--language", action="append", help="Keep only this language. May be repeated."
+    )
     parser.add_argument(
         "--content-type",
         action="append",
@@ -544,7 +646,9 @@ def parse_args() -> argparse.Namespace:
             "least this share of a chunk's speech. Default: 0.8."
         ),
     )
-    parser.add_argument("--limit", type=int, default=0, help="Maximum rows to export. Default: all.")
+    parser.add_argument(
+        "--limit", type=int, default=0, help="Maximum rows to export. Default: all."
+    )
     parser.add_argument(
         "--audio-column",
         default="audio",
@@ -592,6 +696,31 @@ def parse_args() -> argparse.Namespace:
         help="Keep music gaps between speech ranges up to this many seconds. Default: 0.05.",
     )
     parser.add_argument(
+        "--alignment-report",
+        type=Path,
+        help=(
+            "Optional alignment_report.csv used to trim zero-speech chunks when segmenter finds "
+            "no speech. Default: <input_dir>/alignment_report.csv if present."
+        ),
+    )
+    parser.add_argument(
+        "--no-alignment-fallback",
+        action="store_true",
+        help="Disable alignment_report.csv fallback trimming on zero-speech chunks.",
+    )
+    parser.add_argument(
+        "--alignment-min-similarity",
+        type=float,
+        default=ALIGNMENT_MIN_SIMILARITY,
+        help="Minimum greedy ASR similarity for alignment fallback trimming. Default: 0.40.",
+    )
+    parser.add_argument(
+        "--alignment-min-log-prob",
+        type=float,
+        default=ALIGNMENT_MIN_LOG_PROB,
+        help="Minimum mean CTC log-prob for alignment fallback trimming. Default: -3.5.",
+    )
+    parser.add_argument(
         "--output-parquet",
         type=Path,
         help="Optional Parquet directory to write train.parquet and validation.parquet.",
@@ -602,7 +731,9 @@ def parse_args() -> argparse.Namespace:
         default="default",
         help="Hugging Face dataset config name when pushing. Default: default.",
     )
-    parser.add_argument("--seed", type=int, default=42, help="Seed for train/test split. Default: 42.")
+    parser.add_argument(
+        "--seed", type=int, default=42, help="Seed for train/test split. Default: 42."
+    )
     parser.add_argument(
         "--eval-size",
         type=float,
@@ -654,6 +785,10 @@ def main() -> None:
         max_intra_segment_gap=args.max_intra_segment_gap,
         max_music_gap=args.max_music_gap,
         gender_min_share=args.gender_min_share,
+        alignment_report_path=args.alignment_report,
+        use_alignment_fallback=not args.no_alignment_fallback,
+        alignment_min_similarity=args.alignment_min_similarity,
+        alignment_min_log_prob=args.alignment_min_log_prob,
     )
     splits = split_dataset(
         dataset,

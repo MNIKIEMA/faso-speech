@@ -1,7 +1,28 @@
 # Alignment logbook
 
 CTC forced alignment and timing-drift detection (`src/faso_speech/alignment.py`,
-`faso-speech preprocess align`).
+`faso-speech preprocess align`, `faso-speech preprocess realign`).
+
+## 2026-12-24 (2) — Add `preprocess realign` and zero-speech export fallback
+
+- Added `faso-speech preprocess realign` (`realign_from_report()` in
+  `src/faso_speech/alignment.py`) to re-cut high-confidence `timing_mismatch` clips
+  (`char_similarity >= 0.70`, `mean_log_prob >= -2.5`, `0.4–30.0 s`) from immutable
+  `data/raw_sources/` audio using FFmpeg output seek into non-destructive
+  `<lang>/<content_type>/realigned_chunks/chunks/`. Removes stale `.segments.csv`
+  files for re-cut chunks, sets status to `needs_review` (configurable via
+  `--target-status`), appends provenance to `review_note`, and writes
+  `realign_report.csv`.
+- Ran `faso-speech preprocess realign` locally after applying the 497 alignment flags
+  to `data/processed/metadata_merged.csv`: rescued **305 / 583** `timing_mismatch`
+  clips (removing 304 stale `.segments.csv` files; spot-checked rescued `moore-contes-vol4-01`
+  WAVs by ear with clean word-for-word boundaries) and re-segmented the 305 re-cut WAVs.
+- Wired `alignment_report.csv` zero-speech fallback trimming into
+  `scripts/export_hf_audio_arrow.py`: when a chunk's `.segments.csv` detects 0 s of
+  speech and `alignment_report.csv` has a matching span (`char_similarity >= 0.40`,
+  `mean_log_prob >= -3.5`, `>= 0.25 s`), the exporter trims to the padded aligned
+  speech span instead of leaking full music-jingle WAVs. Across the 447 zero-speech
+  candidates, 443 qualify, stripping ~19.5 minutes of leading/trailing music/silence.
 
 ## 2026-12-24 — Add `faso-speech preprocess align` command (easyaligner + omniASR)
 

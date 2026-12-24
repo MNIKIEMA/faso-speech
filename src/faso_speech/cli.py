@@ -11,10 +11,17 @@ from faso_speech.alignment import (
     DEFAULT_MIN_IOU,
     DEFAULT_MIN_LOG_PROB,
     DEFAULT_MIN_SIMILARITY,
+    DEFAULT_REALIGN_END_PADDING,
+    DEFAULT_REALIGN_MAX_DURATION,
+    DEFAULT_REALIGN_MIN_DURATION,
+    DEFAULT_REALIGN_MIN_LOG_PROB,
+    DEFAULT_REALIGN_MIN_SIMILARITY,
+    DEFAULT_REALIGN_START_PADDING,
     DEFAULT_RECORD_PADDING,
     DEFAULT_WINDOW_SECONDS,
     AlignMode,
     align_metadata,
+    realign_from_report,
 )
 from faso_speech.archive import archive_entries
 from faso_speech.catalog import list_entries
@@ -309,6 +316,99 @@ def preprocess_align(
         min_similarity=min_similarity,
         wildcards=wildcards,
         flag_metadata=flag_metadata,
+        limit=limit,
+        dry_run=dry_run,
+    )
+    typer.echo(" ".join(f"{key}={value}" for key, value in stats.items()))
+
+
+@preprocess_app.command("realign")
+def preprocess_realign(
+    metadata: Annotated[
+        Path,
+        typer.Option("--metadata", help="Metadata CSV to update with re-cut chunks."),
+    ] = Path("data/processed/metadata_merged.csv"),
+    alignment_report: Annotated[
+        Path,
+        typer.Option(
+            "--alignment-report", help="Alignment report CSV produced by preprocess align."
+        ),
+    ] = Path("data/processed/alignment_report.csv"),
+    output_dir: Annotated[
+        Path | None,
+        typer.Option("--output-dir", help="Processed tree root for realigned_chunks/."),
+    ] = None,
+    realign_report: Annotated[
+        Path | None,
+        typer.Option("--report", help="Output CSV summarizing re-cut clips."),
+    ] = None,
+    status: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--status", help="Statuses eligible for re-cutting. Default: timing_mismatch."
+        ),
+    ] = None,
+    language: Annotated[list[str] | None, typer.Option("--language")] = None,
+    content_type: Annotated[list[str] | None, typer.Option("--content-type")] = None,
+    record_id: Annotated[list[str] | None, typer.Option("--record-id")] = None,
+    min_similarity: Annotated[
+        float,
+        typer.Option("--min-similarity", help="Minimum greedy ASR similarity required to re-cut."),
+    ] = DEFAULT_REALIGN_MIN_SIMILARITY,
+    min_log_prob: Annotated[
+        float,
+        typer.Option("--min-log-prob", help="Minimum mean CTC log-prob required to re-cut."),
+    ] = DEFAULT_REALIGN_MIN_LOG_PROB,
+    min_duration: Annotated[
+        float,
+        typer.Option("--min-duration", help="Minimum aligned span duration (s)."),
+    ] = DEFAULT_REALIGN_MIN_DURATION,
+    max_duration: Annotated[
+        float,
+        typer.Option("--max-duration", help="Maximum aligned span duration (s)."),
+    ] = DEFAULT_REALIGN_MAX_DURATION,
+    start_padding: Annotated[
+        float,
+        typer.Option("--start-padding", help="Padding (s) kept before aligned_start."),
+    ] = DEFAULT_REALIGN_START_PADDING,
+    end_padding: Annotated[
+        float,
+        typer.Option("--end-padding", help="Padding (s) kept after aligned_end."),
+    ] = DEFAULT_REALIGN_END_PADDING,
+    target_status: Annotated[
+        str,
+        typer.Option(
+            "--target-status",
+            help="Metadata status assigned to re-cut clips. Default: needs_review.",
+        ),
+    ] = "needs_review",
+    audio_format: Annotated[str, typer.Option("--audio-format")] = "wav",
+    limit: Annotated[int, typer.Option("--limit", help="Maximum clips to re-cut (0 = all).")] = 0,
+    dry_run: Annotated[
+        bool,
+        typer.Option(
+            "--dry-run", help="Count eligible clips without cutting audio or editing CSV."
+        ),
+    ] = False,
+) -> None:
+    """Re-cut high-confidence drifted clips from archived source audio using alignment_report.csv."""
+    stats = realign_from_report(
+        metadata_path=metadata,
+        alignment_report_path=alignment_report,
+        output_dir=output_dir,
+        realign_report_path=realign_report,
+        statuses=set(status) if status else None,
+        languages=set(language or []),
+        content_types=set(content_type or []),
+        record_ids=set(record_id or []),
+        min_similarity=min_similarity,
+        min_log_prob=min_log_prob,
+        min_duration=min_duration,
+        max_duration=max_duration,
+        start_padding=start_padding,
+        end_padding=end_padding,
+        target_status=target_status,
+        audio_format=audio_format,
         limit=limit,
         dry_run=dry_run,
     )
