@@ -9,6 +9,7 @@ from typer.testing import CliRunner
 
 from faso_speech.alignment import (
     ALIGNMENT_REPORT_COLUMNS,
+    REALIGN_REPORT_COLUMNS,
     AlignedBlock,
     align_metadata,
     apply_alignment_flags_to_metadata,
@@ -17,6 +18,7 @@ from faso_speech.alignment import (
     compute_char_similarity,
     has_zero_speech_segment,
     normalize_for_alignment,
+    realign_from_report,
     temporal_iou,
 )
 from faso_speech.cli import app
@@ -447,3 +449,193 @@ def test_cli_preprocess_align_dry_run(tmp_path: Path):
     assert result.exit_code == 0, result.output
     assert "records=1 chunks=1 aligned=0" in result.output
     assert not report_path.exists()
+
+
+def test_realign_from_report_recuts_high_confidence_and_removes_stale_segments(tmp_path: Path):
+    processed_dir = tmp_path / "processed"
+    metadata_path = processed_dir / "metadata_merged.csv"
+    align_report_path = processed_dir / "alignment_report.csv"
+    realign_report_path = processed_dir / "realign_report.csv"
+    source_mp3 = tmp_path / "source.mp3"
+    source_mp3.write_bytes(b"mp3")
+
+    stale_seg = processed_dir / "moore" / "contes" / "segments" / "c_good.segments.csv"
+    stale_seg.parent.mkdir(parents=True)
+    stale_seg.write_text("label,start,end,duration,gender\n", encoding="utf-8")
+
+    rows = [
+        _make_row(
+            chunk_id="c_good",
+            record_id="rec-1",
+            language="moore",
+            content_type="contes",
+            start=41.78,
+            end=44.61,
+            text="Mik naab a Wẽnd.",
+            status="timing_mismatch",
+            review_note="align:timing_shift",
+            source_audio=str(source_mp3),
+        ),
+        _make_row(
+            chunk_id="c_low_sim",
+            record_id="rec-1",
+            language="moore",
+            content_type="contes",
+            start=50.0,
+            end=53.0,
+            text="Wrong words.",
+            status="timing_mismatch",
+            source_audio=str(source_mp3),
+        ),
+        _make_row(
+            chunk_id="c_cand",
+            record_id="rec-1",
+            language="moore",
+            content_type="contes",
+            start=60.0,
+            end=63.0,
+            text="Clean candidate.",
+            status="candidate",
+            source_audio=str(source_mp3),
+        ),
+    ]
+    _write_csv(metadata_path, METADATA_COLUMNS, rows)
+
+    align_rows = [
+        {col: "" for col in ALIGNMENT_REPORT_COLUMNS}
+        | {
+            "chunk_id": "c_good",
+            "record_id": "rec-1",
+            "orig_start": "41.780",
+            "orig_end": "44.610",
+            "aligned_start": "38.487",
+            "aligned_end": "41.168",
+            "aligned_duration": "2.681",
+            "char_similarity": "0.974",
+            "mean_log_prob": "-0.450",
+            "drift_flags": "timing_shift",
+        },
+        {col: "" for col in ALIGNMENT_REPORT_COLUMNS}
+        | {
+            "chunk_id": "c_low_sim",
+            "record_id": "rec-1",
+            "orig_start": "50.000",
+            "orig_end": "53.000",
+            "aligned_start": "48.000",
+            "aligned_end": "51.000",
+            "aligned_duration": "3.000",
+            "char_similarity": "0.250",
+            "mean_log_prob": "-5.200",
+            "drift_flags": "timing_shift|low_score|low_similarity",
+        },
+        {col: "" for col in ALIGNMENT_REPORT_COLUMNS}
+        | {
+            "chunk_id": "c_cand",
+            "record_id": "rec-1",
+            "orig_start": "60.000",
+            "orig_end": "63.000",
+            "aligned_start": "60.100",
+            "aligned_end": "62.800",
+            "aligned_duration": "2.700",
+            "char_similarity": "0.990",
+            "mean_log_prob": "-0.100",
+            "drift_flags": "",
+        },
+    ]
+    _write_csv(align_report_path, ALIGNMENT_REPORT_COLUMNS, align_rows)
+
+    cut_calls: list[tuple[Path, Path, float, float, str]] = []
+
+    def fake_cut(src: Path, dst: Path, *, start: float, end: float, audio_format: str = "wav"):
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(b"WAV")
+        cut_calls.append((src, dst, start, end, audio_format))
+
+    stats = realign_from_report(
+        metadata_path=metadata_path,
+        alignment_report_path=align_report_path,
+        output_dir=processed_dir,
+        realign_report_path=realign_report_path,
+        cut_audio_fn=fake_cut,
+        duration_fn=lambda _path: 100.0,
+    )
+
+    assert stats == {
+        "eligible": 1,
+        "realigned": 1,
+        "skipped_missing_source": 0,
+        "stale_segments_removed": 1,
+    }
+    assert len(cut_calls) == 1
+    _, out_wav, cut_start, cut_end, _ = cut_calls[0]
+    assert cut_start == pytest.approx(38.337)
+    assert cut_end == pytest.approx(41.368)
+    assert out_wav.is_file()
+    assert not stale_seg.exists()
+
+    updated = {r["chunk_id"]: r for r in _read_csv(metadata_path)}
+    assert updated["c_good"]["status"] == "needs_review"
+    assert updated["c_good"]["chunk_audio"] == str(out_wav)
+    assert "realigned:orig=41.78-44.61" in updated["c_good"]["review_note"]
+    assert updated["c_low_sim"]["status"] == "timing_mismatch"
+    assert updated["c_cand"]["status"] == "candidate"
+
+    realign_rep = _read_csv(realign_report_path)
+    assert list(realign_rep[0].keys()) == REALIGN_REPORT_COLUMNS
+    assert len(realign_rep) == 1
+    assert realign_rep[0]["stale_segment_removed"] == "True"
+
+
+def test_cli_preprocess_realign_dry_run(tmp_path: Path):
+    metadata_path = tmp_path / "metadata_merged.csv"
+    align_report_path = tmp_path / "alignment_report.csv"
+    source_mp3 = tmp_path / "story.mp3"
+    source_mp3.write_bytes(b"mp3")
+
+    _write_csv(
+        metadata_path,
+        METADATA_COLUMNS,
+        [
+            _make_row(
+                chunk_id="c1",
+                status="timing_mismatch",
+                start=10.0,
+                end=14.0,
+                source_audio=str(source_mp3),
+            )
+        ],
+    )
+    _write_csv(
+        align_report_path,
+        ALIGNMENT_REPORT_COLUMNS,
+        [
+            {col: "" for col in ALIGNMENT_REPORT_COLUMNS}
+            | {
+                "chunk_id": "c1",
+                "orig_start": "10.000",
+                "orig_end": "14.000",
+                "aligned_start": "12.000",
+                "aligned_end": "15.500",
+                "aligned_duration": "3.500",
+                "char_similarity": "0.920",
+                "mean_log_prob": "-0.500",
+                "drift_flags": "timing_shift",
+            }
+        ],
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(
+        app,
+        [
+            "preprocess",
+            "realign",
+            "--metadata",
+            str(metadata_path),
+            "--alignment-report",
+            str(align_report_path),
+            "--dry-run",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "eligible=1 realigned=0" in result.output

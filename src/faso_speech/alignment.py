@@ -21,7 +21,8 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
-from faso_speech.extraction import read_csv
+from faso_speech.audio import audio_duration, cut_audio
+from faso_speech.extraction import read_csv, write_text
 from faso_speech.io import write_and_rename
 from faso_speech.models import RecordStatus
 from faso_speech.processing.segment_processed import resolve_path, row_matches_filters
@@ -37,6 +38,12 @@ DEFAULT_MIN_IOU = 0.5
 DEFAULT_MIN_LOG_PROB = -4.0
 DEFAULT_MIN_SIMILARITY = 0.35
 DEFAULT_MIN_SIMILARITY_CHARS = 4
+DEFAULT_REALIGN_MIN_SIMILARITY = 0.70
+DEFAULT_REALIGN_MIN_LOG_PROB = -2.5
+DEFAULT_REALIGN_MIN_DURATION = 0.4
+DEFAULT_REALIGN_MAX_DURATION = 30.0
+DEFAULT_REALIGN_START_PADDING = 0.15
+DEFAULT_REALIGN_END_PADDING = 0.20
 # Keep forced_align on GPU only when emissions fit comfortably on 4 GB cards.
 MAX_GPU_ALIGN_BYTES = 800_000_000
 
@@ -69,6 +76,25 @@ ALIGNMENT_REPORT_COLUMNS = [
     "char_similarity",
     "drift_flags",
     "greedy_text",
+    "text",
+]
+
+REALIGN_REPORT_COLUMNS = [
+    "chunk_id",
+    "record_id",
+    "language",
+    "content_type",
+    "prev_status",
+    "new_status",
+    "orig_start",
+    "orig_end",
+    "new_start",
+    "new_end",
+    "new_duration",
+    "char_similarity",
+    "mean_log_prob",
+    "new_chunk_audio",
+    "stale_segment_removed",
     "text",
 ]
 
@@ -824,5 +850,218 @@ def align_metadata(
         updated_rows, flag_counts = apply_alignment_flags_to_metadata(all_rows, report_rows)
         _write_metadata_rows(metadata_path, fieldnames, updated_rows)
         stats.update(flag_counts)
+
+    return stats
+
+
+def _safe_float(value: str | None) -> float | None:
+    if value is None:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def realign_from_report(
+    *,
+    metadata_path: Path,
+    alignment_report_path: Path,
+    output_dir: Path | None = None,
+    realign_report_path: Path | None = None,
+    statuses: set[str] | None = None,
+    languages: set[str] | None = None,
+    content_types: set[str] | None = None,
+    record_ids: set[str] | None = None,
+    min_similarity: float = DEFAULT_REALIGN_MIN_SIMILARITY,
+    min_log_prob: float = DEFAULT_REALIGN_MIN_LOG_PROB,
+    min_duration: float = DEFAULT_REALIGN_MIN_DURATION,
+    max_duration: float = DEFAULT_REALIGN_MAX_DURATION,
+    start_padding: float = DEFAULT_REALIGN_START_PADDING,
+    end_padding: float = DEFAULT_REALIGN_END_PADDING,
+    target_status: str = RecordStatus.NEEDS_REVIEW.value,
+    audio_format: str = "wav",
+    limit: int = 0,
+    dry_run: bool = False,
+    cut_audio_fn: Any = None,
+    duration_fn: Any = None,
+) -> dict[str, int]:
+    """Re-cut high-confidence drifted clips from archived source audio using alignment spans.
+
+    Writes new WAV/TXT files under ``<output_dir>/<lang>/<content_type>/realigned_chunks/``
+    so original ``timed_chunks/`` and ``merged_chunks/`` stay untouched, removes stale
+    ``.segments.csv`` files for re-cut chunks, and updates ``metadata_path`` atomically.
+    """
+    if not metadata_path.is_file():
+        raise FileNotFoundError(f"Metadata file not found: {metadata_path}")
+    if not alignment_report_path.is_file():
+        raise FileNotFoundError(f"Alignment report not found: {alignment_report_path}")
+
+    allowed_statuses = statuses if statuses is not None else {RecordStatus.TIMING_MISMATCH.value}
+    resolved_output_dir = output_dir or metadata_path.parent
+    resolved_report_path = realign_report_path or resolved_output_dir / "realign_report.csv"
+    cutter = cut_audio_fn or cut_audio
+    prober = duration_fn or audio_duration
+
+    with metadata_path.open(newline="", encoding="utf-8") as input_file:
+        reader = csv.DictReader(input_file)
+        fieldnames = list(reader.fieldnames or [])
+    all_rows = read_csv(metadata_path)
+    report_by_id = {
+        row["chunk_id"]: row for row in read_csv(alignment_report_path) if row.get("chunk_id")
+    }
+
+    stats: dict[str, int] = {
+        "eligible": 0,
+        "realigned": 0,
+        "skipped_missing_source": 0,
+        "stale_segments_removed": 0,
+    }
+    source_durations: dict[Path, float | None] = {}
+    realign_rows: list[dict[str, str]] = []
+    updated_rows: list[dict[str, str]] = []
+
+    for row in all_rows:
+        out = dict(row)
+        chunk_id = row.get("chunk_id", "").strip()
+        report = report_by_id.get(chunk_id)
+        if (
+            report is None
+            or not row_matches_filters(
+                row,
+                languages=languages or set(),
+                content_types=content_types or set(),
+            )
+            or (record_ids and row.get("record_id", "").strip() not in record_ids)
+            or (allowed_statuses and row.get("status", "").strip() not in allowed_statuses)
+        ):
+            updated_rows.append(out)
+            continue
+
+        aligned_start = _safe_float(report.get("aligned_start"))
+        aligned_end = _safe_float(report.get("aligned_end"))
+        similarity = _safe_float(report.get("char_similarity"))
+        mean_log_prob = _safe_float(report.get("mean_log_prob"))
+        if (
+            aligned_start is None
+            or aligned_end is None
+            or similarity is None
+            or mean_log_prob is None
+        ):
+            updated_rows.append(out)
+            continue
+
+        aligned_dur = aligned_end - aligned_start
+        if (
+            similarity < min_similarity
+            or mean_log_prob < min_log_prob
+            or aligned_dur < min_duration
+            or aligned_dur > max_duration
+        ):
+            updated_rows.append(out)
+            continue
+
+        if limit and stats["eligible"] >= limit:
+            updated_rows.append(out)
+            continue
+
+        source_audio = resolve_path(row.get("source_audio", ""), base_dir=metadata_path.parent)
+        if not source_audio.is_file():
+            stats["skipped_missing_source"] += 1
+            updated_rows.append(out)
+            continue
+
+        stats["eligible"] += 1
+        if dry_run:
+            updated_rows.append(out)
+            continue
+
+        if source_audio not in source_durations:
+            try:
+                source_durations[source_audio] = float(prober(source_audio))
+            except (OSError, ValueError, subprocess.CalledProcessError):
+                source_durations[source_audio] = None
+
+        src_dur = source_durations[source_audio]
+        new_start = max(0.0, aligned_start - start_padding)
+        new_end = aligned_end + end_padding
+        if src_dur is not None:
+            new_end = min(src_dur, new_end)
+        new_dur = max(0.0, new_end - new_start)
+
+        language = row.get("language", "").strip() or "unknown_language"
+        content_type = row.get("content_type", "").strip() or "unknown_content"
+        chunk_dir = resolved_output_dir / language / content_type / "realigned_chunks" / "chunks"
+        new_audio_path = chunk_dir / f"{chunk_id}.{audio_format}"
+        new_text_path = chunk_dir / f"{chunk_id}.txt"
+        stale_segment_path = (
+            resolved_output_dir / language / content_type / "segments" / f"{chunk_id}.segments.csv"
+        )
+        stale_removed = False
+
+        cutter(
+            source_audio,
+            new_audio_path,
+            start=new_start,
+            end=new_end,
+            audio_format=audio_format,
+        )
+        write_text(new_text_path, row.get("text", ""))
+        if stale_segment_path.is_file():
+            stale_segment_path.unlink()
+            stale_removed = True
+            stats["stale_segments_removed"] += 1
+
+        prev_status = row.get("status", "")
+        orig_start = float(row["start"])
+        orig_end = float(row["end"])
+        out["start"] = f"{new_start:.3f}"
+        out["end"] = f"{new_end:.3f}"
+        out["duration"] = f"{new_dur:.3f}"
+        out["chunk_audio"] = str(new_audio_path)
+        out["chunk_text"] = str(new_text_path)
+        out["status"] = target_status
+        realign_note = (
+            f"realigned:orig={orig_start:.2f}-{orig_end:.2f},"
+            f"new={new_start:.2f}-{new_end:.2f},"
+            f"sim={similarity:.2f},logp={mean_log_prob:.2f}"
+        )
+        out["review_note"] = _append_review_note(out.get("review_note", ""), realign_note)
+        stats["realigned"] += 1
+
+        realign_rows.append(
+            {
+                "chunk_id": chunk_id,
+                "record_id": row.get("record_id", ""),
+                "language": language,
+                "content_type": content_type,
+                "prev_status": prev_status,
+                "new_status": target_status,
+                "orig_start": f"{orig_start:.3f}",
+                "orig_end": f"{orig_end:.3f}",
+                "new_start": f"{new_start:.3f}",
+                "new_end": f"{new_end:.3f}",
+                "new_duration": f"{new_dur:.3f}",
+                "char_similarity": f"{similarity:.3f}",
+                "mean_log_prob": f"{mean_log_prob:.3f}",
+                "new_chunk_audio": str(new_audio_path),
+                "stale_segment_removed": str(stale_removed),
+                "text": row.get("text", ""),
+            }
+        )
+        updated_rows.append(out)
+
+    if not dry_run:
+        if realign_rows:
+            _write_metadata_rows(metadata_path, fieldnames, updated_rows)
+        with write_and_rename(
+            resolved_report_path, "w", newline="", encoding="utf-8"
+        ) as output_file:
+            writer = csv.DictWriter(output_file, fieldnames=REALIGN_REPORT_COLUMNS)
+            writer.writeheader()
+            writer.writerows(realign_rows)
 
     return stats

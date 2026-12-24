@@ -52,9 +52,7 @@ def test_audio_payload_applies_segments_when_csv_exists(tmp_path, monkeypatch):
     segments.parent.mkdir(parents=True)
     audio.write_bytes(b"original")
     segments.write_text(
-        "label,start,end,duration\n"
-        "noise,0.0,0.5,0.5\n"
-        "speech,0.5,1.25,0.75\n",
+        "label,start,end,duration\nnoise,0.0,0.5,0.5\nspeech,0.5,1.25,0.75\n",
         encoding="utf-8",
     )
     calls = []
@@ -136,10 +134,7 @@ def test_export_ranges_cut_long_non_music_gap(tmp_path, monkeypatch):
     export = load_export_module(monkeypatch)
     segments = tmp_path / "chunk.segments.csv"
     segments.write_text(
-        "label,start,end,duration\n"
-        "speech,0.5,1.0,0.5\n"
-        "noise,1.0,2.0,1.0\n"
-        "speech,2.0,2.5,0.5\n",
+        "label,start,end,duration\nspeech,0.5,1.0,0.5\nnoise,1.0,2.0,1.0\nspeech,2.0,2.5,0.5\n",
         encoding="utf-8",
     )
 
@@ -213,3 +208,95 @@ def test_segments_gender_is_none_for_old_csv_without_gender(tmp_path, monkeypatc
     segments.write_text("label,start,end,duration\nspeech,0.0,1.0,1.0\n", encoding="utf-8")
 
     assert export.segments_gender(export.read_segments(segments)) is None
+
+
+def test_audio_payload_uses_alignment_fallback_when_segments_have_zero_speech(
+    tmp_path, monkeypatch
+):
+    export = load_export_module(monkeypatch)
+    input_dir = tmp_path / "processed"
+    audio = input_dir / "moore" / "devinettes" / "timed_chunks" / "chunks" / "032_1af.wav"
+    segments = input_dir / "moore" / "devinettes" / "segments" / "032_1af.segments.csv"
+    audio.parent.mkdir(parents=True)
+    segments.parent.mkdir(parents=True)
+    audio.write_bytes(b"original_with_music")
+    segments.write_text(
+        "label,start,end,duration,gender\n"
+        "music,0.0,3.86,3.86,\n"
+        "noise,3.86,4.48,0.62,\n"
+        "music,4.48,5.68,1.20,\n"
+        "noise,5.68,6.26,0.58,\n",
+        encoding="utf-8",
+    )
+    calls = []
+
+    def fake_segment_audio_bytes(path, ranges):
+        calls.append((path, ranges))
+        return b"trimmed_speech"
+
+    monkeypatch.setattr(export, "segment_audio_bytes", fake_segment_audio_bytes)
+
+    payload, row = export.audio_payload(
+        input_dir,
+        {
+            "chunk_id": "032_1af",
+            "language": "moore",
+            "content_type": "devinettes",
+            "start": "214.26",
+            "end": "220.53",
+            "duration": "6.27",
+        },
+        audio,
+        str(audio),
+        apply_segments=True,
+        alignment_row={
+            "chunk_id": "032_1af",
+            "orig_start": "214.260",
+            "orig_end": "220.530",
+            "aligned_start": "218.830",
+            "aligned_end": "219.810",
+            "char_similarity": "0.920",
+            "mean_log_prob": "-0.370",
+        },
+    )
+
+    assert payload == {"bytes": b"trimmed_speech", "path": "032_1af.segmented.wav"}
+    # local span 4.57..5.55 padded by -0.15/+0.25 => 4.42..5.80
+    assert calls == [(audio, [(4.42, 5.8)])]
+    assert row["duration"] == "1.38"
+
+
+def test_audio_payload_skips_alignment_fallback_on_low_confidence(tmp_path, monkeypatch):
+    export = load_export_module(monkeypatch)
+    input_dir = tmp_path / "processed"
+    audio = input_dir / "moore" / "devinettes" / "timed_chunks" / "chunks" / "bad.wav"
+    segments = input_dir / "moore" / "devinettes" / "segments" / "bad.segments.csv"
+    audio.parent.mkdir(parents=True)
+    segments.parent.mkdir(parents=True)
+    audio.write_bytes(b"original")
+    segments.write_text("label,start,end,duration,gender\nmusic,0.0,4.0,4.0,\n", encoding="utf-8")
+
+    payload, _ = export.audio_payload(
+        input_dir,
+        {
+            "chunk_id": "bad",
+            "language": "moore",
+            "content_type": "devinettes",
+            "start": "10.0",
+            "end": "14.0",
+        },
+        audio,
+        str(audio),
+        apply_segments=True,
+        alignment_row={
+            "chunk_id": "bad",
+            "orig_start": "10.000",
+            "orig_end": "14.000",
+            "aligned_start": "11.000",
+            "aligned_end": "12.000",
+            "char_similarity": "0.100",
+            "mean_log_prob": "-6.000",
+        },
+    )
+
+    assert payload == {"bytes": b"original", "path": "bad.wav"}
