@@ -1,5 +1,18 @@
 # Merging Logbook (`src/faso_speech/merging.py`)
 
+## 2026-12-24 (4) — Audit `fulfulde-contes-vol2` source timing drift for `v2.0.0`
+
+- Audio audit of all 15 `fulfulde-contes-vol2` stories showed 9 cleanly aligned
+  (`04`, `05`, `06`, `08`, `09`, `10`, `11`, `12`, `13`) and 6 with drifted
+  source `app.html` timings (`01`, `02`, `03`, `07`, `14`, `15` — shifted 1–2
+  blocks or heavily desynced).
+- Marked all 271 merged rows from those 6 records as `timing_mismatch`
+  (`source_timing_drift_audit`) in local `data/processed/metadata_merged.csv`
+  and excluded them (plus 16 remaining `needs_review` rows) from
+  `data/processed/metadata_merged_filtered.csv` (7,867 clean rows) for `v2.0.0`.
+  Those 6 stories can be recovered later via CTC forced alignment from
+  `data/raw_sources/fulfulde/contes/co1/`.
+
 ## 2026-12-24 (3) — Drop unspoken opening titles and storyteller credits; flag suspicious merged openings
 
 ### Data quirks discovered in UI review of `dioula-contes-vol1` and `fulfulde-contes-vol2`

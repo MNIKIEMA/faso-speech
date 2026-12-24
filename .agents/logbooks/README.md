@@ -42,7 +42,8 @@ drift from this one in the front matter.
 
 | Repo | Tag | Commit | Meaning |
 | --- | --- | --- | --- |
-| `madoss/faso-speech` | `v1.0.0` | `fbc4118a` | Last release before `speaker_id`/`gender` columns |
+| `madoss/faso-speech` | `v2.0.0` | `cf3f093b` | Merged/cleaned chunks, `speaker_id`/`gender`, drift audit (`7,680` rows) |
+| `madoss/faso-speech` | `v1.0.0` | `fbc4118a` | Last release before `speaker_id`/`gender` and `merge-short` (Git `v1.0.0` at `6c86180`) |
 | `madoss/faso-speech-plus` | `v0.1.0` | `a8ee7fba` | Last release before `speaker_id`/`gender` columns |
 
 ## Entry format

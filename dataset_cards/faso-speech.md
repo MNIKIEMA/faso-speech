@@ -48,16 +48,37 @@ The first source family is Moore Burkina. Many records embed or link IPS
 app-builder pages hosted on `media.ipsapps.org`; those pages expose timing
 arrays, text blocks, audio URLs, and next-page links used during extraction.
 
-## Current Processed Totals
+## Current Processed Totals (`v2.0.0`)
 
-These totals describe the processed dataset metadata used for this release.
+These totals describe the merged, cleaned, and filtered metadata
+(`metadata_merged_filtered.csv`) used for `v2.0.0`:
 
-| Language | Rows | Duration | Rows shorter than 0.72s |
-| --- | ---: | ---: | ---: |
-| moore | 5,746 | 05:41:41.870 | 88 |
-| fulfulde | 2,260 | 02:41:47.140 | 103 |
-| dioula | 1,073 | 00:49:45.910 | 26 |
-| french | 212 | 00:12:23.400 | 4 |
+| Language | Rows | Train / Validation | Raw Duration | Exported (Segmented) Duration | Rows shorter than 1.5s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| moore | 5,152 | 4,637 / 515 | 05:40:41.550 | 04:14:05.570 | 0 |
+| fulfulde | 1,623 | 1,461 / 162 | 02:16:40.420 | 01:45:24.250 | 0 |
+| dioula | 905 | 815 / 90 | 00:50:15.010 | 00:46:51.270 | 0 |
+| **Total published** | **7,680** | **6,913 / 767** | **08:47:36.980** | **06:46:21.090** | **0** |
+| french *(not published as a config)* | 187 | — | 00:12:40.670 | 00:11:36.290 | 0 |
+
+### Changes since `v1.0.0`
+
+- **Short-chunk merging (`preprocess merge-short`)**: consecutive same-language
+  blocks under 1.5 s are merged (gap `<= 0.5 s`, total `<= 30 s`) using
+  punctuation-aware closing-clause attachment, hard barriers across dropped and
+  other-language blocks, overlap detection, and IPS 0.25 s trim-collapsed block
+  absorption.
+- **Text & bookend cleanup**: fixed inline `<span>` word splitting across 526
+  blocks from archived `app.html`, stripped 677 unpronounced leading item
+  numbers, reclassified French glosses in Mooré records, and dropped silent
+  unspoken titles (`8`) and `p_Conteur` storyteller credits (`15`).
+- **Quality filtering**: excluded 271 rows from 6 `fulfulde-contes-vol2`
+  records (`01`, `02`, `03`, `07`, `14`, `15`) whose source `app.html` timings
+  drifted against the audio (marked `timing_mismatch` for future forced
+  re-alignment), plus 16 remaining `needs_review` chunks.
+- **Speaker metadata**: added `speaker_id` and `gender` columns from
+  `metadata/speakers.csv`, with `inaSpeechSegmenter` dominant-gender fallback
+  (`>= 0.8` speech share) for catalogs without manual gender labels.
 
 ## Configurations
 
