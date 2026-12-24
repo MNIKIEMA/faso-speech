@@ -9,10 +9,15 @@ a separate metadata file. The original chunks are left untouched.
 
 from __future__ import annotations
 
+import math
+import struct
+import wave
 from collections import defaultdict
 from dataclasses import dataclass, field
 from itertools import pairwise
 from pathlib import Path
+
+from bs4 import BeautifulSoup
 
 from faso_speech.audio import cut_audio
 from faso_speech.extraction import METADATA_COLUMNS, read_csv, write_csv, write_text
@@ -25,6 +30,9 @@ REPORT_COLUMNS = ["chunk_id", "record_id", "duration", "action", "output_chunk_i
 # leave a brief visual gap between highlighted phrases, collapsing <= 0.25 s
 # blocks onto their start timestamp.
 IPS_TRIM_GAP_MAX = 0.30
+SILENT_RMS_RATIO = 0.15
+CREDIT_HTML_CLASSES = frozenset({"p_Conteur"})
+TITLE_HTML_CLASSES = frozenset({"p_contetitre"})
 
 SENTENCE_ENDINGS = (".", "!", "?", "»", '"', "”", ")")
 CONTINUATION_ENDINGS = (",", ";")
@@ -122,6 +130,154 @@ def is_trim_collapsed(
     return 0 < gap <= trim_gap_max and next_start - start > broken_max
 
 
+def wav_rms(path: Path) -> float | None:
+    """Return 16-bit PCM RMS for a WAV file, or None when unreadable."""
+    if not path.is_file():
+        return None
+    try:
+        with wave.open(str(path), "rb") as wav_file:
+            if wav_file.getsampwidth() != 2:
+                return None
+            raw = wav_file.readframes(wav_file.getnframes())
+    except (OSError, wave.Error):
+        return None
+    if not raw:
+        return 0.0
+    samples = struct.unpack(f"<{len(raw) // 2}h", raw)
+    return math.sqrt(sum(sample * sample for sample in samples) / len(samples))
+
+
+def record_median_rms(
+    rows: list[dict[str, str]],
+    *,
+    min_sample_duration: float = 0.5,
+    max_samples: int = 15,
+) -> float | None:
+    """Estimate a record's typical speech RMS from up to ``max_samples`` WAV chunks."""
+    candidates = [
+        row for row in rows if row_duration(row) > min_sample_duration and row.get("chunk_audio")
+    ]
+    if not candidates:
+        return None
+    step = max(1, len(candidates) // max_samples)
+    values = [
+        rms
+        for row in candidates[::step][:max_samples]
+        if (rms := wav_rms(Path(row["chunk_audio"]))) is not None
+    ]
+    if not values:
+        return None
+    values.sort()
+    return values[len(values) // 2]
+
+
+def read_html_block_classes(rows: list[dict[str, str]]) -> dict[str, set[str]]:
+    """Map block label -> parent CSS classes from the record's archived app.html."""
+    source_audio = next(
+        (row.get("source_audio", "") for row in rows if row.get("source_audio")), ""
+    )
+    if not source_audio:
+        return {}
+    app_html = Path(source_audio).parent / "app.html"
+    if not app_html.is_file():
+        return {}
+    soup = BeautifulSoup(app_html.read_text(encoding="utf-8"), "lxml")
+    classes: dict[str, set[str]] = {}
+    for node in soup.select("div.txs[id^='T']"):
+        label = str(node.get("id") or "").removeprefix("T")
+        if not label or node.parent is None:
+            continue
+        raw_classes = node.parent.get("class")
+        if isinstance(raw_classes, list):
+            classes[label] = {str(item) for item in raw_classes}
+        elif isinstance(raw_classes, str):
+            classes[label] = {raw_classes}
+    return classes
+
+
+def detect_silent_bookends(
+    rows: list[dict[str, str]],
+    *,
+    block_classes: dict[str, set[str]],
+    min_duration: float,
+    silent_rms_ratio: float = SILENT_RMS_RATIO,
+) -> set[str]:
+    """Return chunk_ids of silent opening blocks or silent credit blocks."""
+    ordered = sorted(rows, key=lambda row: float(row["start"]))
+    if not ordered:
+        return set()
+    targets: list[dict[str, str]] = []
+    if row_duration(ordered[0]) < min_duration:
+        targets.append(ordered[0])
+    for row in ordered:
+        if block_classes.get(row["label"], set()) & CREDIT_HTML_CLASSES:
+            targets.append(row)
+    if not targets:
+        return set()
+
+    median_rms = record_median_rms(ordered)
+    if median_rms is None or median_rms <= 0:
+        return set()
+
+    threshold = silent_rms_ratio * median_rms
+    silent: set[str] = set()
+    for row in targets:
+        if row_duration(row) <= 0.01:
+            silent.add(row["chunk_id"])
+            continue
+        audio_path = row.get("chunk_audio", "")
+        if not audio_path:
+            continue
+        rms = wav_rms(Path(audio_path))
+        if rms is not None and rms <= threshold:
+            silent.add(row["chunk_id"])
+    return silent
+
+
+def is_silent_title(
+    row: dict[str, str],
+    *,
+    is_first: bool,
+    min_duration: float,
+    broken_max: float,
+    block_classes: dict[str, set[str]],
+    silent_chunk_ids: set[str],
+) -> bool:
+    """Return True for a short, unspoken opening title block at the start of a record."""
+    if not is_first or row_duration(row) >= min_duration:
+        return False
+    if not has_letters(row["text"]) or ends_sentence(row["text"]):
+        return False
+    if row["chunk_id"] in silent_chunk_ids:
+        return True
+    return row_duration(row) <= broken_max and bool(
+        block_classes.get(row["label"], set()) & TITLE_HTML_CLASSES
+    )
+
+
+def row_drop_reason(
+    row: dict[str, str],
+    *,
+    is_first: bool,
+    min_duration: float,
+    broken_max: float,
+    block_classes: dict[str, set[str]],
+    silent_chunk_ids: set[str],
+) -> str | None:
+    if block_classes.get(row["label"], set()) & CREDIT_HTML_CLASSES:
+        return "dropped_credit"
+    if is_silent_title(
+        row,
+        is_first=is_first,
+        min_duration=min_duration,
+        broken_max=broken_max,
+        block_classes=block_classes,
+        silent_chunk_ids=silent_chunk_ids,
+    ):
+        return "dropped_silent_title"
+    return drop_reason(row, broken_max=broken_max)
+
+
 def plan_record(
     rows: list[dict[str, str]],
     *,
@@ -130,8 +286,12 @@ def plan_record(
     max_duration: float,
     broken_max: float,
     selected_ids: set[str] | None = None,
+    block_classes: dict[str, set[str]] | None = None,
+    silent_chunk_ids: set[str] | None = None,
 ) -> tuple[list[Group], list[dict[str, str]]]:
     """Return (groups, dropped_rows) for the chunks of one record."""
+    classes = block_classes or {}
+    silent_ids = silent_chunk_ids or set()
     ordered = sorted(rows, key=lambda row: float(row["start"]))
     dropped: list[dict[str, str]] = []
     singles: list[Group] = []
@@ -140,13 +300,32 @@ def plan_record(
         if selected_ids is not None and row["chunk_id"] not in selected_ids:
             segment += 1
             continue
-        reason = drop_reason(row, broken_max=broken_max)
+        reason = row_drop_reason(
+            row,
+            is_first=index == 0,
+            min_duration=min_duration,
+            broken_max=broken_max,
+            block_classes=classes,
+            silent_chunk_ids=silent_ids,
+        )
         if reason is not None:
             next_row = ordered[index + 1] if index + 1 < len(ordered) else None
+            next_reason = (
+                row_drop_reason(
+                    next_row,
+                    is_first=False,
+                    min_duration=min_duration,
+                    broken_max=broken_max,
+                    block_classes=classes,
+                    silent_chunk_ids=silent_ids,
+                )
+                if next_row is not None
+                else None
+            )
             next_selected = (
                 next_row is not None
                 and (selected_ids is None or next_row["chunk_id"] in selected_ids)
-                and drop_reason(next_row, broken_max=broken_max) != "dropped_punctuation_only"
+                and next_reason not in {"dropped_punctuation_only", "dropped_credit"}
             )
             if (
                 reason == "dropped_broken_timing"
@@ -266,16 +445,22 @@ def plan_record(
     return result, dropped
 
 
-def dropped_neighbours(groups: list[Group], dropped: list[dict[str, str]]) -> dict[int, list[str]]:
+def dropped_neighbours(
+    groups: list[Group],
+    dropped: list[dict[str, str]],
+    *,
+    skip_chunk_ids: set[str] | None = None,
+) -> dict[int, list[str]]:
     """Map group index -> chunk ids of dropped blocks next to it.
 
     A dropped block with real text (not a stray ".") was still spoken, so its
     audio most likely sits inside the previous or next group, whose transcript
     is then incomplete. Both neighbours are returned for review.
     """
+    skipped = skip_chunk_ids or set()
     flagged: dict[int, list[str]] = defaultdict(list)
     for row in dropped:
-        if not has_letters(row["text"]):
+        if row["chunk_id"] in skipped or not has_letters(row["text"]):
             continue
         start = float(row["start"])
         previous = [index for index, group in enumerate(groups) if group.start <= start]
@@ -283,6 +468,50 @@ def dropped_neighbours(groups: list[Group], dropped: list[dict[str, str]]) -> di
         for index in previous[-1:] + following[:1]:
             flagged[index].append(row["chunk_id"])
     return flagged
+
+
+def credit_neighbours(
+    groups: list[Group],
+    dropped: list[dict[str, str]],
+    *,
+    block_classes: dict[str, set[str]],
+    silent_chunk_ids: set[str],
+) -> dict[int, list[str]]:
+    """Flag the preceding group when a dropped credit block had non-silent audio.
+
+    Unspoken storyteller credits (e.g. ``p_Conteur``) sometimes absorb the
+    final words of the story during forced alignment, leaving the preceding
+    chunk clipped.
+    """
+    flagged: dict[int, list[str]] = defaultdict(list)
+    for row in dropped:
+        if not (block_classes.get(row["label"], set()) & CREDIT_HTML_CLASSES):
+            continue
+        if row["chunk_id"] in silent_chunk_ids:
+            continue
+        start = float(row["start"])
+        previous = [index for index, group in enumerate(groups) if group.start <= start]
+        if previous:
+            flagged[previous[-1]].append(row["chunk_id"])
+    return flagged
+
+
+def opening_review_notes(
+    group: Group,
+    *,
+    first_chunk_id: str | None,
+    block_classes: dict[str, set[str]],
+    silent_chunk_ids: set[str],
+) -> list[str]:
+    """Return review notes when an opening title or silent opening block merged into a group."""
+    if not first_chunk_id or len(group.rows) <= 1 or group.rows[0]["chunk_id"] != first_chunk_id:
+        return []
+    first = group.rows[0]
+    if block_classes.get(first["label"], set()) & TITLE_HTML_CLASSES:
+        return [f"title_merged:{first_chunk_id}"]
+    if first_chunk_id in silent_chunk_ids:
+        return [f"silent_opening_merged:{first_chunk_id}"]
+    return []
 
 
 def overlapping_groups(groups: list[Group]) -> dict[int, list[str]]:
@@ -305,7 +534,10 @@ AUTO_NOTE_PREFIXES = (
     "language_reclassified:",
     "short_unmerged",
     "neighbour_of_dropped:",
+    "neighbour_of_credit:",
     "overlapping_timing:",
+    "title_merged:",
+    "silent_opening_merged:",
 )
 
 
@@ -427,6 +659,14 @@ def merge_short_chunks(
 
     for record_id, selected_ids in selected_by_record.items():
         record_rows = all_by_record[record_id]
+        ordered_record = sorted(record_rows, key=lambda row: float(row["start"]))
+        first_chunk_id = ordered_record[0]["chunk_id"] if ordered_record else None
+        block_classes = read_html_block_classes(record_rows)
+        silent_chunk_ids = detect_silent_bookends(
+            record_rows,
+            block_classes=block_classes,
+            min_duration=min_duration,
+        )
         groups, dropped = plan_record(
             record_rows,
             min_duration=min_duration,
@@ -434,10 +674,25 @@ def merge_short_chunks(
             max_duration=max_duration,
             broken_max=broken_max,
             selected_ids=selected_ids if len(selected_ids) < len(record_rows) else None,
+            block_classes=block_classes,
+            silent_chunk_ids=silent_chunk_ids,
         )
+        non_spoken_dropped: set[str] = set()
         for row in dropped:
             stats["dropped"] += 1
-            action = drop_reason(row, broken_max=broken_max) or "dropped_broken_timing"
+            action = (
+                row_drop_reason(
+                    row,
+                    is_first=row["chunk_id"] == first_chunk_id,
+                    min_duration=min_duration,
+                    broken_max=broken_max,
+                    block_classes=block_classes,
+                    silent_chunk_ids=silent_chunk_ids,
+                )
+                or "dropped_broken_timing"
+            )
+            if action in {"dropped_silent_title", "dropped_credit", "dropped_punctuation_only"}:
+                non_spoken_dropped.add(row["chunk_id"])
             report.append(
                 {
                     "chunk_id": row["chunk_id"],
@@ -449,7 +704,13 @@ def merge_short_chunks(
                 }
             )
 
-        flagged_dropped = dropped_neighbours(groups, dropped)
+        flagged_dropped = dropped_neighbours(groups, dropped, skip_chunk_ids=non_spoken_dropped)
+        flagged_credits = credit_neighbours(
+            groups,
+            dropped,
+            block_classes=block_classes,
+            silent_chunk_ids=silent_chunk_ids,
+        )
         flagged_overlaps = overlapping_groups(groups)
         for group_index, group in enumerate(groups):
             first = group.rows[0]
@@ -492,10 +753,22 @@ def merge_short_chunks(
                 review_notes.extend(
                     f"neighbour_of_dropped:{cid}" for cid in flagged_dropped[group_index]
                 )
+            if group_index in flagged_credits:
+                review_notes.extend(
+                    f"neighbour_of_credit:{cid}" for cid in flagged_credits[group_index]
+                )
             if group_index in flagged_overlaps:
                 review_notes.extend(
                     f"overlapping_timing:{cid}" for cid in flagged_overlaps[group_index]
                 )
+            review_notes.extend(
+                opening_review_notes(
+                    group,
+                    first_chunk_id=first_chunk_id,
+                    block_classes=block_classes,
+                    silent_chunk_ids=silent_chunk_ids,
+                )
+            )
             if review_notes:
                 stats["needs_review"] += 1
                 out["status"] = RecordStatus.NEEDS_REVIEW.value

@@ -1,5 +1,21 @@
 # Merging Logbook (`src/faso_speech/merging.py`)
 
+## 2026-12-24 (3) — Drop unspoken opening titles and storyteller credits; flag suspicious merged openings
+
+### Data quirks discovered in UI review of `dioula-contes-vol1` and `fulfulde-contes-vol2`
+
+- **Silent unspoken story titles (`index == 0`)**: in `dioula-contes-vol1-01-B001-001` (`1a`, `0.0–0.71 s`, RMS `63` vs record median `5299`, `'Sisɛ ́ ni Búntenin'`) and 7 `fulfulde-contes-vol2` records (`01, 02, 05, 06, 09, 10, 11`), the printed title at `0.0 s` is never spoken in the audio; merging `< 1.5 s` prepended the unspoken title to `1b`.
+- **Non-silent short `p_contetitre` titles**: in `fulfulde-contes-vol2` `07`, `08`, and `13`, the unspoken title stole the opening word of `1b` during forced alignment (`0.91–1.39 s`).
+- **Unspoken storyteller credits (`<div class="p_Conteur">`)**: all 15 `fulfulde-contes-vol2` records end with a `p_Conteur` block (`'Tijjaani Ba'` on 13 stories, `'Yoɓi Isiyaaka Nyalbi'` on 2 stories). None are spoken in the audio — some sit on silence, others absorb the last words of the story. (Bonus: confirms `fulfulde-contes-vol2` has two named storytellers.)
+- **Silent opening calls (`dioula-contes-vol1` `02, 04, 05`)**: `1a` (`'2 N siirin !'` / `'Nsiirin !'`) is silent while `1b` contains the spoken double call (`"N siirin! N siirin! Naamu!"`).
+
+### Decisions & changes
+
+- Read parent CSS classes from archived `app.html` (`read_html_block_classes()`) and estimate per-record median 16-bit WAV RMS (`detect_silent_bookends()`, zero subprocesses, threshold `<= 0.15 * median_rms`).
+- **Drop silent unspoken opening titles** (`dropped_silent_title`: `index == 0`, `< min_duration`, no sentence-ending punctuation, near-silent or `<= broken_max` `p_contetitre`) without flagging `1b` — drops 8 silent titles (`dioula-vol1-01` now opens cleanly with `1b-1c` `'N síírìn ! n síírìn !'`).
+- **Drop all `p_Conteur` credit blocks** (`dropped_credit`, 15 rows); when a credit block had non-silent audio, flag the preceding chunk `needs_review` (`neighbour_of_credit:<chunk_id>`) so clipped story endings are caught.
+- **Flag suspicious merged openings** as `needs_review`: `title_merged:<chunk_id>` (3 short non-silent `p_contetitre` merges) and `silent_opening_merged:<chunk_id>` (3 silent opening-call merges). Added all three prefixes to `AUTO_NOTE_PREFIXES`.
+
 ## 2026-12-24 (2) — Absorb IPS 0.25 s trim-collapsed blocks instead of dropping them
 
 ### Data quirk discovered by listening to `moore-contes-vol3-05-B005-001_135_1ee` / `1ef` / `1eg`

@@ -1,16 +1,22 @@
+import struct
+import wave
 from pathlib import Path
 
 from faso_speech.extraction import METADATA_COLUMNS, write_csv
 from faso_speech.merging import (
     Group,
+    credit_neighbours,
+    detect_silent_bookends,
     drop_reason,
     dropped_neighbours,
     group_status,
     keep_reviews,
     merge_short_chunks,
     merged_chunk_id,
+    opening_review_notes,
     overlapping_groups,
     plan_record,
+    read_html_block_classes,
 )
 
 
@@ -323,3 +329,138 @@ def test_group_status_and_overlap_auto_note_recomputation():
     assert keep_reviews(output_rows, previous_rows) == 0
     assert output_rows[0]["status"] == "candidate"
     assert output_rows[0]["review_note"] == ""
+
+
+def _write_test_wav(path: Path, amplitude: int, duration_seconds: float = 0.2) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    frame_count = int(16000 * duration_seconds)
+    samples = struct.pack(f"<{frame_count}h", *([amplitude] * frame_count))
+    with wave.open(str(path), "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(16000)
+        wav_file.writeframes(samples)
+
+
+def test_silent_opening_title_is_dropped_instead_of_merging(tmp_path: Path):
+    silent_wav = tmp_path / "1a.wav"
+    loud_1b = tmp_path / "1b.wav"
+    loud_1c = tmp_path / "1c.wav"
+    _write_test_wav(silent_wav, amplitude=50)
+    _write_test_wav(loud_1b, amplitude=5000)
+    _write_test_wav(loud_1c, amplitude=5000)
+
+    rows = [
+        {
+            **chunk("1a", 0.0, 0.71, "Sisɛ ́ ni Búntenin", language="dioula"),
+            "chunk_audio": str(silent_wav),
+        },
+        {**chunk("1b", 0.96, 1.31, "N síírìn !", language="dioula"), "chunk_audio": str(loud_1b)},
+        {**chunk("1c", 1.56, 2.59, "n síírìn !", language="dioula"), "chunk_audio": str(loud_1c)},
+    ]
+    silent_ids = detect_silent_bookends(rows, block_classes={}, min_duration=1.5)
+    assert silent_ids == {"rec_1a"}
+
+    groups, dropped = plan_record(
+        rows,
+        min_duration=1.5,
+        max_gap=0.5,
+        max_duration=30.0,
+        broken_max=0.1,
+        silent_chunk_ids=silent_ids,
+    )
+    assert labels(groups) == [["1b", "1c"]]
+    assert [row["label"] for row in dropped] == ["1a"]
+    assert dropped_neighbours(groups, dropped, skip_chunk_ids={"rec_1a"}) == {}
+
+
+def test_credit_blocks_are_dropped_and_non_silent_credit_flags_previous(tmp_path: Path):
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    source_audio = raw_dir / "audio.mp3"
+    source_audio.write_bytes(b"")
+    (raw_dir / "app.html").write_text(
+        '<div class="p_contetitre"><div class="txs" id="T1a">Jaadiraaɓe</div></div>'
+        '<div class="p_contetexte"><div class="txs" id="T1b">Sukaaɓe ɗiɗo.</div></div>'
+        '<div class="p_Conteur"><div class="txs" id="T1c">Tijjaani Ba</div></div>',
+        encoding="utf-8",
+    )
+    wav_1a = tmp_path / "1a.wav"
+    wav_1b = tmp_path / "1b.wav"
+    wav_1c = tmp_path / "1c.wav"
+    _write_test_wav(wav_1a, amplitude=4000)
+    _write_test_wav(wav_1b, amplitude=4000)
+    _write_test_wav(wav_1c, amplitude=2500)
+
+    rows = [
+        {
+            **chunk("1a", 0.0, 0.91, "Jaadiraaɓe", language="fulfulde"),
+            "source_audio": str(source_audio),
+            "chunk_audio": str(wav_1a),
+        },
+        {
+            **chunk("1b", 1.16, 4.79, "Sukaaɓe ɗiɗo.", language="fulfulde"),
+            "source_audio": str(source_audio),
+            "chunk_audio": str(wav_1b),
+        },
+        {
+            **chunk("1c", 5.04, 6.2, "Tijjaani Ba", language="fulfulde"),
+            "source_audio": str(source_audio),
+            "chunk_audio": str(wav_1c),
+        },
+    ]
+    classes = read_html_block_classes(rows)
+    assert classes == {"1a": {"p_contetitre"}, "1b": {"p_contetexte"}, "1c": {"p_Conteur"}}
+
+    silent_ids = detect_silent_bookends(rows, block_classes=classes, min_duration=1.5)
+    assert silent_ids == set()
+
+    groups, dropped = plan_record(
+        rows,
+        min_duration=1.5,
+        max_gap=0.5,
+        max_duration=30.0,
+        broken_max=0.1,
+        block_classes=classes,
+        silent_chunk_ids=silent_ids,
+    )
+    assert labels(groups) == [["1a", "1b"]]
+    assert [row["label"] for row in dropped] == ["1c"]
+    assert credit_neighbours(
+        groups, dropped, block_classes=classes, silent_chunk_ids=silent_ids
+    ) == {0: ["rec_1c"]}
+    assert opening_review_notes(
+        groups[0],
+        first_chunk_id="rec_1a",
+        block_classes=classes,
+        silent_chunk_ids=silent_ids,
+    ) == ["title_merged:rec_1a"]
+
+
+def test_silent_opening_with_terminal_punctuation_flags_merged_group(tmp_path: Path):
+    silent_wav = tmp_path / "1a.wav"
+    loud_wav = tmp_path / "1b.wav"
+    _write_test_wav(silent_wav, amplitude=50)
+    _write_test_wav(loud_wav, amplitude=5000)
+
+    rows = [
+        {**chunk("1a", 0.0, 0.35, "Nsiirin !", language="dioula"), "chunk_audio": str(silent_wav)},
+        {**chunk("1b", 0.6, 4.01, "nsiirin !", language="dioula"), "chunk_audio": str(loud_wav)},
+    ]
+    silent_ids = detect_silent_bookends(rows, block_classes={}, min_duration=1.5)
+    groups, dropped = plan_record(
+        rows,
+        min_duration=1.5,
+        max_gap=0.5,
+        max_duration=30.0,
+        broken_max=0.1,
+        silent_chunk_ids=silent_ids,
+    )
+    assert dropped == []
+    assert labels(groups) == [["1a", "1b"]]
+    assert opening_review_notes(
+        groups[0],
+        first_chunk_id="rec_1a",
+        block_classes={},
+        silent_chunk_ids=silent_ids,
+    ) == ["silent_opening_merged:rec_1a"]
