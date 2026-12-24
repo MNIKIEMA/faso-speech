@@ -1,4 +1,16 @@
-# Extraction Logbook (`src/faso_speech/extraction.py`, `src/faso_speech/parsers/app_builder.py`)
+# Extraction Logbook (`src/faso_speech/extraction.py`, `src/faso_speech/audio.py`, `src/faso_speech/parsers/app_builder.py`)
+
+## 2026-12-24 (2) — Fix FFmpeg input-seek onset clipping in `cut_audio()`
+
+### Data quirk discovered across 1,472 local WAVs (103 source MP3s)
+
+- `cut_audio()` in `src/faso_speech/audio.py` placed `-ss` before `-i` (fast input seeking) when slicing archived MP3s. On 1,472 clips (`1,310` `timed_chunks` and `162` `merged_chunks` across Mooré, Dioula, and Fulfuldé), MP3 input-seek priming/frame drift zeroed out or silenced the opening ~20–83 ms of each clip (median leading `< 200` amplitude window `54.94 ms`, `1,472/1,472` clips `>= 20 ms`).
+
+### Decisions & changes
+
+- Moved `-ss` after `-i` in `cut_audio()` (`ffmpeg ... -i <src> -ss <start> -t <duration> ...`) so FFmpeg decodes from the start and performs sample-accurate output seeking.
+- Added mocked regression tests in `tests/test_audio.py` verifying `-ss` follows `-i` and checking padding/format flags without shelling out to `ffmpeg`.
+- Regenerated all 1,472 affected local WAVs in place from immutable `data/raw_sources/` MP3s using original `start`/`end` from `data/processed/metadata_merged.csv` (grouped single decode per source to 16 kHz mono s16le PCM, exact sample slicing verified bit-for-bit identical to output-seek `cut_audio()`, atomic file replacement). All 1,472 WAVs changed (`0.000000 s` max duration delta, `0` clips with 20 ms leading zeros, median leading quiet time `54.94 ms -> 0.00 ms`, `quiet >= 20 ms`: `1,472 -> 15`). All CSVs and non-targeted WAVs remain byte-for-byte unchanged.
 
 ## 2026-12-24 — Fix inline `<span>` word-splitting and strip unpronounced leading item numbers
 

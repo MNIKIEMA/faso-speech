@@ -49,9 +49,7 @@ def concat_audio_segments(
     trim_filters = []
     concat_inputs = []
     for index, (start, end) in enumerate(segments):
-        trim_filters.append(
-            f"[0:a]atrim=start={start}:end={end},asetpts=PTS-STARTPTS[a{index}]"
-        )
+        trim_filters.append(f"[0:a]atrim=start={start}:end={end},asetpts=PTS-STARTPTS[a{index}]")
         concat_inputs.append(f"[a{index}]")
     filter_complex = (
         ";".join(trim_filters)
@@ -91,16 +89,17 @@ def cut_audio(
     padded_start = max(0.0, start - start_padding)
     padded_end = end + end_padding
     duration = max(0.0, padded_end - padded_start)
+    # Output seek (-ss after -i) avoids MP3 input-seek frame/priming drift.
     command = [
         "ffmpeg",
         "-y",
         "-hide_banner",
         "-loglevel",
         "error",
-        "-ss",
-        str(padded_start),
         "-i",
         str(input_audio),
+        "-ss",
+        str(padded_start),
         "-t",
         str(duration),
     ]
