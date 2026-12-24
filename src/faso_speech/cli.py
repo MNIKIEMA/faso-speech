@@ -5,6 +5,17 @@ from typing import Annotated
 
 import typer
 
+from faso_speech.alignment import (
+    DEFAULT_ALIGN_MODEL,
+    DEFAULT_MAX_DRIFT,
+    DEFAULT_MIN_IOU,
+    DEFAULT_MIN_LOG_PROB,
+    DEFAULT_MIN_SIMILARITY,
+    DEFAULT_RECORD_PADDING,
+    DEFAULT_WINDOW_SECONDS,
+    AlignMode,
+    align_metadata,
+)
 from faso_speech.archive import archive_entries
 from faso_speech.catalog import list_entries
 from faso_speech.extraction import extract_timed
@@ -174,6 +185,132 @@ def preprocess_merge_short(
         audio_format=audio_format,
         dry_run=dry_run,
         discard_reviews=discard_reviews,
+    )
+    typer.echo(" ".join(f"{key}={value}" for key, value in stats.items()))
+
+
+@preprocess_app.command("align")
+def preprocess_align(
+    metadata: Annotated[
+        Path,
+        typer.Option("--metadata", help="Metadata CSV to audit/align."),
+    ] = Path("data/processed/metadata_merged.csv"),
+    report: Annotated[
+        Path,
+        typer.Option("--report", help="Output CSV path for alignment and drift metrics."),
+    ] = Path("data/processed/alignment_report.csv"),
+    mode: Annotated[
+        AlignMode,
+        typer.Option(
+            "--mode",
+            help="Align full archived recordings ('record') or individual chunk WAVs ('chunk').",
+        ),
+    ] = "record",
+    model: Annotated[
+        str,
+        typer.Option("--model", help="Hugging Face Wav2Vec2 CTC model ID."),
+    ] = DEFAULT_ALIGN_MODEL,
+    device: Annotated[
+        DeviceOption,
+        typer.Option("--device", help="Execution device: auto, cpu, cuda."),
+    ] = "auto",
+    language: Annotated[list[str] | None, typer.Option("--language")] = None,
+    content_type: Annotated[list[str] | None, typer.Option("--content-type")] = None,
+    record_id: Annotated[
+        list[str] | None,
+        typer.Option("--record-id", help="Only align rows from this record_id (repeatable)."),
+    ] = None,
+    status: Annotated[
+        list[str] | None,
+        typer.Option("--status", help="Only align rows with this metadata status (repeatable)."),
+    ] = None,
+    only_zero_speech: Annotated[
+        bool,
+        typer.Option(
+            "--only-zero-speech",
+            help="Only target chunks whose .segments.csv has no detected speech.",
+        ),
+    ] = False,
+    segments_dir: Annotated[
+        Path | None,
+        typer.Option("--segments-dir", help="Processed tree containing segments/ CSVs."),
+    ] = None,
+    record_padding: Annotated[
+        float,
+        typer.Option(
+            "--record-padding",
+            help="Seconds of audio margin before/after record span in record mode.",
+        ),
+    ] = DEFAULT_RECORD_PADDING,
+    window_seconds: Annotated[
+        float,
+        typer.Option("--window-seconds", help="Inference window size in seconds."),
+    ] = DEFAULT_WINDOW_SECONDS,
+    max_drift: Annotated[
+        float,
+        typer.Option(
+            "--max-drift",
+            help="Flag timing_shift when aligned speech spills outside chunk by >= value.",
+        ),
+    ] = DEFAULT_MAX_DRIFT,
+    min_iou: Annotated[
+        float,
+        typer.Option("--min-iou", help="Flag in_bounds_margin when temporal IoU < value."),
+    ] = DEFAULT_MIN_IOU,
+    min_log_prob: Annotated[
+        float,
+        typer.Option("--min-log-prob", help="Flag low_score when mean log prob < value."),
+    ] = DEFAULT_MIN_LOG_PROB,
+    min_similarity: Annotated[
+        float,
+        typer.Option("--min-similarity", help="Flag low_similarity when greedy ASR ratio < value."),
+    ] = DEFAULT_MIN_SIMILARITY,
+    wildcards: Annotated[
+        bool | None,
+        typer.Option(
+            "--wildcards/--no-wildcards",
+            help="Enable leading/trailing CTC wildcards (defaults to on in record mode, off in chunk mode).",
+        ),
+    ] = None,
+    flag_metadata: Annotated[
+        bool,
+        typer.Option(
+            "--flag-metadata",
+            help="Update candidate rows with drift flags in --metadata (preserves existing reviews).",
+        ),
+    ] = False,
+    limit: Annotated[
+        int,
+        typer.Option("--limit", help="Maximum records (record mode) or chunks (chunk mode)."),
+    ] = 0,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Count matched records/chunks without loading the model."),
+    ] = False,
+) -> None:
+    """Run CTC forced alignment (easyaligner + omniASR) to detect timing drifts."""
+    stats = align_metadata(
+        metadata_path=metadata,
+        report_path=report,
+        mode=mode,
+        model_id=model,
+        device=device,
+        languages=set(language or []),
+        content_types=set(content_type or []),
+        record_ids=set(record_id or []),
+        statuses=set(status or []),
+        only_zero_speech=only_zero_speech,
+        segments_dir=segments_dir,
+        record_padding=record_padding,
+        window_seconds=window_seconds,
+        max_drift=max_drift,
+        min_iou=min_iou,
+        min_log_prob=min_log_prob,
+        min_similarity=min_similarity,
+        wildcards=wildcards,
+        flag_metadata=flag_metadata,
+        limit=limit,
+        dry_run=dry_run,
     )
     typer.echo(" ".join(f"{key}={value}" for key, value in stats.items()))
 
