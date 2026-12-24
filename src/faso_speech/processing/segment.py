@@ -3,18 +3,22 @@ from __future__ import annotations
 import csv
 import re
 from pathlib import Path
+from typing import Literal
+
+DeviceOption = Literal["auto", "cpu", "cuda"]
+
+_segmenters: dict[str, object] = {}
 
 
-segmenter = None
+def load_segmenter(device: DeviceOption = "auto"):
+    cached = _segmenters.get(device)
+    if cached is not None:
+        return cached
+    from onnx_speech_segmenter import Segmenter
 
-def load_segmenter():
-    global segmenter
-    if segmenter:
-        return segmenter
-    from inaSpeechSegmenter import Segmenter
-
-    segmenter = Segmenter()
-    return segmenter
+    instance = Segmenter(device=device)
+    _segmenters[device] = instance
+    return instance
 
 
 def normalize_text(text: str) -> str:
@@ -68,8 +72,12 @@ def read_text_pairs(path: Path) -> list[dict[str, str]]:
     return pairs
 
 
-def run_inaspeechsegmenter(audio_path: Path) -> list[dict[str, float | str]]:
-    segmenter = load_segmenter()
+def run_inaspeechsegmenter(
+    audio_path: Path,
+    *,
+    device: DeviceOption = "auto",
+) -> list[dict[str, float | str]]:
+    segmenter = load_segmenter() if device == "auto" else load_segmenter(device=device)
     rows = []
     for label, start, end in segmenter(str(audio_path)):
         start = float(start)

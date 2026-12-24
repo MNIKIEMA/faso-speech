@@ -7,8 +7,7 @@ from pathlib import Path
 
 from faso_speech.audio import audio_duration
 from faso_speech.io import write_and_rename
-from faso_speech.processing.segment import run_inaspeechsegmenter
-
+from faso_speech.processing.segment import DeviceOption, run_inaspeechsegmenter
 
 AUDIO_SUFFIXES = {".flac", ".m4a", ".mp3", ".ogg", ".wav"}
 MIN_SEGMENTER_DURATION_SECONDS = 0.72
@@ -34,9 +33,7 @@ def row_matches_filters(
 ) -> bool:
     if languages and row.get("language", "").strip() not in languages:
         return False
-    if content_types and row.get("content_type", "").strip() not in content_types:
-        return False
-    return True
+    return not (content_types and row.get("content_type", "").strip() not in content_types)
 
 
 def resolve_path(path_text: str, *, base_dir: Path) -> Path:
@@ -76,13 +73,11 @@ def jobs_from_metadata(
             language = row.get("language", "").strip() or "unknown_language"
             content_type = row.get("content_type", "").strip() or "unknown_content"
             output_csv = (
-                input_dir
-                / language
-                / content_type
-                / "segments"
-                / segment_csv_name(row, audio_path)
+                input_dir / language / content_type / "segments" / segment_csv_name(row, audio_path)
             )
-            jobs_by_audio[audio_path] = SegmentationJob(audio_path=audio_path, output_csv=output_csv)
+            jobs_by_audio[audio_path] = SegmentationJob(
+                audio_path=audio_path, output_csv=output_csv
+            )
     return sorted(jobs_by_audio.values(), key=lambda job: str(job.output_csv))
 
 
@@ -90,9 +85,7 @@ def path_matches_filters(path: Path, *, languages: set[str], content_types: set[
     parts = set(path.parts)
     if languages and not parts.intersection(languages):
         return False
-    if content_types and not parts.intersection(content_types):
-        return False
-    return True
+    return not (content_types and not parts.intersection(content_types))
 
 
 def jobs_from_audio_scan(
@@ -190,6 +183,7 @@ def segment_processed_tree(
     limit: int = 0,
     min_duration: float = MIN_SEGMENTER_DURATION_SECONDS,
     log_path: Path | None = None,
+    device: DeviceOption = "auto",
 ) -> int:
     if not input_dir.exists():
         raise FileNotFoundError(f"Input directory not found: {input_dir}")
@@ -230,7 +224,11 @@ def segment_processed_tree(
                 processed += 1
                 continue
 
-            rows = run_inaspeechsegmenter(job.audio_path)
+            rows = (
+                run_inaspeechsegmenter(job.audio_path)
+                if device == "auto"
+                else run_inaspeechsegmenter(job.audio_path, device=device)
+            )
             write_segments_csv(job.output_csv, rows)
             print(f"segmented\t{job.audio_path}\t{job.output_csv}\tsegments={len(rows)}")
             log_row(
@@ -301,6 +299,12 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         help="CSV path for per-audio segmentation outcomes. Default: <input-dir>/segmentation_log.csv.",
     )
+    parser.add_argument(
+        "--device",
+        choices=("auto", "cpu", "cuda"),
+        default="auto",
+        help="Execution device for OnnxSpeechSegmenter. Default: auto.",
+    )
     return parser.parse_args()
 
 
@@ -316,6 +320,7 @@ def main() -> None:
         limit=args.limit,
         min_duration=args.min_duration,
         log_path=args.log,
+        device=args.device,
     )
     print(f"segmentation_jobs={count}")
 

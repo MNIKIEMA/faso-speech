@@ -8,6 +8,7 @@ import typer
 from faso_speech.archive import archive_entries
 from faso_speech.catalog import list_entries
 from faso_speech.extraction import extract_timed
+from faso_speech.processing.segment import DeviceOption
 from faso_speech.processing.segment_processed import segment_processed_tree
 from faso_speech.review_ui import run_review_ui
 from faso_speech.status import summarize_index
@@ -104,6 +105,10 @@ def preprocess_segments(
     limit: int = 0,
     min_duration: float = 0.72,
     log: Annotated[Path | None, typer.Option("--log")] = None,
+    device: Annotated[
+        DeviceOption,
+        typer.Option("--device", help="Execution device for OnnxSpeechSegmenter: auto, cpu, cuda."),
+    ] = "auto",
 ) -> None:
     count = segment_processed_tree(
         input_dir,
@@ -115,6 +120,7 @@ def preprocess_segments(
         limit=limit,
         min_duration=min_duration,
         log_path=log,
+        device=device,
     )
     typer.echo(f"segmentation_jobs={count}")
 
