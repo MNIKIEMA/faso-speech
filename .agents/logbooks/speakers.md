@@ -7,6 +7,24 @@ on `catalog_id` and `faso-speech-plus` picks it up from the published
 speaker_name, evidence, notes`. Only `speaker_id` and `gender` are published;
 `speaker_name` stays in the repo.
 
+## 2026-12-24
+
+- Re-ran `preprocess segments --refresh` with `gender` over all 8,130 merged
+  filtered chunks. Every confirmed Mooré and Dioula vol1 gender in
+  `speakers.csv` matched inaSpeechSegmenter overwhelmingly (`moore-contes-vol2`
+  519M/0F, `vol3` 1427F/2M, `vol4` 279F/0M, `vol5` 1729F/6M, `devinettes`
+  632F/2M, `proverbes` 191M/0F, `dioula-contes-vol1` 204F/9M).
+- Model gender hints for previously unknown catalogs (not yet promoted to
+  `speakers.csv` as confirmed, used via export fallback):
+  `fulfulde-contes-vol1` 787F/22M (*Absa*), `fulfulde-contes-vol2` 673M/34F,
+  `fulfulde-proverbes-vol1` 208M/1F, `dioula-contes-vol2` 500F/186M/96 mixed
+  (*Maïmouna Guira*).
+- Discovered storyteller credits in `fulfulde-contes-vol2` `app.html`
+  (`<div class="p_Conteur">`): 13 stories credit `Tijjaani Ba` (`01`–`10`,
+  `12`–`14`) and 2 credit `Yoɓi Isiyaaka Nyalbi` (`11`, `15`). Because
+  `speakers.csv` is keyed by `catalog_id`, `fulfulde-contes-vol2` remains
+  unassigned there until per-record speaker mapping is added.
+
 ## 2026-10-02
 
 - inaSpeechSegmenter gives gender per speech segment but not speaker
