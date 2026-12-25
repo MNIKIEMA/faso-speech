@@ -4,6 +4,24 @@ Builds `madoss/faso-speech` from `data/processed/metadata.csv` (or merged/filter
 metadata): embedded `Audio(decode=False)`, compact training columns, one config
 per language, deterministic 90/10 train/validation split.
 
+## 2026-12-25 — Release `v2.1.0`
+
+- Published `madoss/faso-speech@v2.1.0` at HF commit `18c187ff` (data commit
+  `82c9c226`) from `data/processed/metadata_merged_filtered.csv` (`candidate` +
+  `accepted`, 7,588 total rows including 186 French).
+- Published totals across the 3 configs (`7,402` rows, `662.6 MB` Parquet, 0 bad WAVs):
+  - `moore`: `5,019` rows (`4,517 / 502`), raw `05:29:02.979`, exported `03:52:41.799`
+  - `fulfulde`: `1,540` rows (`1,386 / 154`), raw `02:11:15.785`, exported `01:37:55.884`
+  - `dioula`: `843` rows (`759 / 84`), raw `00:47:24.599`, exported `00:44:08.639`
+  - Total published: `7,402` rows (`6,662 / 740`), raw `08:27:43.363`, exported `06:14:46.322`.
+- Key improvements included in `v2.1.0`:
+  - FFmpeg output-seek fix (`cut_audio`) and regeneration of 1,472 affected WAVs + refreshed segments.
+  - Full-dataset CTC forced-alignment audit (`preprocess align`), recovery of 305 high-confidence drifted clips (`preprocess realign`), and sync of 261 human review decisions (`218` `accepted`, `41` `timing_mismatch`, `2` `rejected`).
+  - Zero-speech `alignment_report.csv` fallback trimming in `export_hf_audio_arrow.py` (removing ~19.5 min of music/silence across 443 zero-speech candidates).
+  - Selective `omniASR`-gated `nvidia/NVIDIA-NemotronLabs-RE-USE` enhancement on Fulfuldé (`785` kept & re-segmented, `194` rejected, `561` clean skipped).
+  - Applied 4 Mooré transcript orthography fixes from `.agents/logbooks/data.md`.
+- Updated Hub `README.md` via `DatasetCard` preserving auto-generated YAML and tagged `v2.1.0` on HF Hub + Git.
+
 ## 2026-12-24
 
 - Published `madoss/faso-speech@v2.0.0` at HF commit `cf3f093b` from
