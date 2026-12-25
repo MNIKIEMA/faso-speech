@@ -6,12 +6,13 @@ Notes for coding agents (and humans) working on `faso-speech`: collecting and pr
 
 | Path | What it is |
 | --- | --- |
-| `src/faso_speech/cli.py` | Typer app `faso-speech`: `catalog`, `discover`, `archive`, `status`, `extract timed`, `preprocess segments`, `preprocess merge-short`, `preprocess align`, `preprocess realign`, `review` |
+| `src/faso_speech/cli.py` | Typer app `faso-speech`: `catalog`, `discover`, `archive`, `status`, `extract timed`, `preprocess segments`, `preprocess merge-short`, `preprocess align`, `preprocess realign`, `preprocess enhance`, `review` |
 | `src/faso_speech/archive.py`, `scraping/`, `parsers/`, `sources/` | Fetching and parsing source pages (Moore Burkina, IPS app-builder pages on `media.ipsapps.org`) |
 | `src/faso_speech/extraction.py` | Timed chunk extraction. `METADATA_COLUMNS` defines the `metadata.csv` schema |
 | `src/faso_speech/language.py` | Rule-based French detection: `looks_french` (general) and `looks_french_in_moore` (stricter, for Mooré records) |
 | `src/faso_speech/merging.py` | `merge-short`: merge chunks under 1.5 s, drop broken timings, keep review decisions |
 | `src/faso_speech/alignment.py` | `preprocess align` / `preprocess realign`: CTC forced alignment (`easyaligner` + `omniASR-CTC-300M-v2`) to detect timing drifts and re-cut high-confidence shifted clips (optional `align` extra for `align`) |
+| `src/faso_speech/enhancement.py` | `preprocess enhance`: selective, `omniASR`-gated speech enhancement (`nvidia/NVIDIA-NemotronLabs-RE-USE`) for degraded clips into `enhanced_chunks/` (uses optional `align` extra) |
 | `src/faso_speech/processing/` | inaSpeechSegmenter segmentation and the older prototype scripts |
 | `src/faso_speech/review_ui.py` | Dash review app; writes decisions back into the CSV it opened |
 | `scripts/` | Builders and exporters (`export_hf_audio_arrow.py`, `build_faso_speech_plus.py`, ...), run with `uv run scripts/<name>.py` |
@@ -62,7 +63,7 @@ just test        # uv run pytest
 
 1. **Archive**: `faso-speech archive` saves raw pages, timings, text and audio to `data/raw_sources/`.
 2. **Extract**: `faso-speech extract timed` cuts one chunk per timed text block into `data/processed/<lang>/<type>/timed_chunks/` and writes `metadata.csv`. French glosses in Mooré records are relabelled here.
-3. **Preprocess**: `preprocess segments` writes inaSpeechSegmenter CSVs; `preprocess merge-short` writes `merged_chunks/`, `metadata_merged.csv` and `merge_report.csv`; `preprocess align` (optional `--extra align`) writes `alignment_report.csv` and optionally flags drifted candidates; `preprocess realign` re-cuts high-confidence drifted clips into `realigned_chunks/` and clears stale segment CSVs.
+3. **Preprocess**: `preprocess segments` writes inaSpeechSegmenter CSVs; `preprocess merge-short` writes `merged_chunks/`, `metadata_merged.csv` and `merge_report.csv`; `preprocess align` (optional `--extra align`) writes `alignment_report.csv` and optionally flags drifted candidates; `preprocess realign` re-cuts high-confidence drifted clips into `realigned_chunks/` and clears stale segment CSVs; `preprocess enhance` selectively denoises degraded clips into `enhanced_chunks/` gated by `omniASR` similarity.
 4. **Review**: `faso-speech review <metadata csv>`.
 5. **Export**: `scripts/export_hf_audio_arrow.py` (reads `chunk_audio`; applies segment CSVs in memory unless `--no-apply-segments`, falling back to `alignment_report.csv` spans on zero-speech chunks unless `--no-alignment-fallback`).
 
