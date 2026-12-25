@@ -183,6 +183,94 @@ and writes reusable segment CSVs under
 `data/processed/<language>/<content_type>/segments/`. Use `--language` and
 `--content-type` to scope a run, and `--dry-run` to preview the jobs first.
 
+Merge short chunks (`< 1.5 s`) with same-language neighbours (gap `<= 0.5 s`,
+total `<= 30 s`) and drop broken (`<= 0.1 s`) timings into `metadata_merged.csv`:
+
+```bash
+uv run faso-speech preprocess merge-short \
+  --input-dir data/processed
+```
+
+### Forced alignment and timing-drift audit (`align` extra)
+
+Alignment and selective speech enhancement use PyTorch and live behind the
+optional `align` extra so the default CPU install stays lightweight:
+
+```bash
+uv sync --extra align
+```
+
+Run CTC forced alignment (`aadel4/omniASR-CTC-300M-v2` + `easyaligner` word-span
+mapping) across archived recordings (`--mode record`, default, `±5 s` padding)
+or individual chunk WAVs (`--mode chunk`):
+
+```bash
+uv run faso-speech preprocess align \
+  --metadata data/processed/metadata_merged.csv \
+  --output-report data/processed/alignment_report.csv
+```
+
+How alignment runs: audio is sliced with FFmpeg output seek (`16 kHz` mono),
+encoded in unpadded `30 s` windows with `log_softmax`, aligned via
+`torchaudio.functional.forced_align` using a synthetic wildcard token at
+`vocab_size` (`star_log_prob = -2.5`), and mapped back to timestamps with
+`easyaligner.alignment.pytorch.get_word_spans`.
+
+Key scores written to `alignment_report.csv`:
+
+| Score | Definition | Default threshold / flag |
+| --- | --- | --- |
+| `start_drift`, `end_drift`, `max_drift` | `aligned - orig` boundaries and peak absolute drift (s) | Combined with `iou` for `in_bounds_margin` |
+| `boundary_spill` | `max(0, orig_start - aligned_start, aligned_end - orig_end)` (s outside chunk) | `>= 1.0 s` (or `iou == 0`) → `timing_shift` |
+| `iou` | Temporal intersection-over-union of `[orig_start, orig_end]` and `[aligned_start, aligned_end]` | `< 0.5` when in-bounds → informational `in_bounds_margin` |
+| `mean_log_prob` | Frame-length-weighted average CTC `forced_align` log-probability across the block | `< -4.0` → `low_score` |
+| `char_similarity` | `SequenceMatcher` ratio (`0..1`) between normalized reference `text` and greedy CTC decode over `[first_frame - 2 : last_frame + 2]` | `< 0.35` (`>= 4` chars) → `low_similarity` |
+
+Pass `--flag-metadata` to flag `candidate` rows (`timing_shift` →
+`timing_mismatch`, `low_score`/`low_similarity` → `needs_review`) while keeping
+human review decisions intact. High-confidence `timing_mismatch` clips
+(`char_similarity >= 0.70`, `mean_log_prob >= -2.5`, `0.4–30.0 s`) can then be
+re-cut non-destructively from `data/raw_sources/` into `realigned_chunks/`:
+
+```bash
+uv run faso-speech preprocess realign \
+  --metadata data/processed/metadata_merged.csv \
+  --report data/processed/alignment_report.csv \
+  --output-dir data/processed
+```
+
+### Selective ASR-gated speech enhancement (`align` extra)
+
+`preprocess enhance` denoises only degraded clips with
+`nvidia/NVIDIA-NemotronLabs-RE-USE` (10 s overlap-add chunking, automatic
+Triton Mamba-1 fallback when `mamba-ssm` is absent) and verifies every enhanced
+WAV against `omniASR-CTC-300M-v2` before accepting it:
+
+```bash
+uv run faso-speech preprocess enhance \
+  --metadata data/processed/metadata_merged.csv \
+  --language fulfulde \
+  --apply-metadata
+```
+
+Two-stage gating written to `enhancement_report.csv`:
+
+1. **Acoustic pre-filter (CPU, 50 ms frames on PCM16 mono normalized to `[-1, 1]`)**:
+   - `noise_floor_db` = `20 * log10(P10(frame_rms) + 1e-9)` (`>= -55 dB` triggers `high_noise_floor`)
+   - `speech_level_db` = `20 * log10(P90(frame_rms) + 1e-9)`
+   - `snr_db` = `speech_level_db - noise_floor_db` (`<= 38 dB` triggers `low_snr`)
+   - `clip_pct` = `mean(|x| >= 0.99) * 100` (`>= 0.05%` triggers `clipping`)
+   Clean clips matching none of these are skipped untouched (`skipped_clean`).
+2. **`omniASR` phoneme-preservation gate**: keeps the enhanced WAV under
+   `enhanced_chunks/chunks/` only if `sim_after >= sim_before - 0.03` and
+   `lp_after >= lp_before - 0.35`; otherwise deletes it and preserves the original.
+   With `--apply-metadata`, kept clips update `chunk_audio` (preserving `status`)
+   and delete stale `.segments.csv` files for re-segmentation.
+
+See [`.agents/logbooks/alignment.md`](.agents/logbooks/alignment.md) and
+[`.agents/logbooks/enhancement.md`](.agents/logbooks/enhancement.md) for full
+implementation details and corpus run results.
+
 Current processed audio totals from `data/processed/metadata.csv`:
 
 | Language | Rows | Duration | < 0.72s rows |
@@ -211,8 +299,11 @@ each audio as `{"bytes": ..., "path": ...}`, and writes a deterministic 90%
 When a matching segment CSV exists, the helper applies it in memory during
 export: only `speech` ranges are embedded in the Hugging Face audio bytes, and
 the source audio file is left unchanged. Rows without segment CSVs are still
-exported with their original audio. Use `--no-apply-segments` to ignore segment
-CSVs.
+exported with their original audio. When a segment CSV finds zero speech and
+`alignment_report.csv` has a matching span (`char_similarity >= 0.40`,
+`mean_log_prob >= -3.5`, `>= 0.25 s`), the exporter falls back to the padded
+aligned speech span (disable with `--no-alignment-fallback`). Use
+`--no-apply-segments` to ignore segment CSVs.
 
 Segment-aware export keeps real audio padding around speech by default:
 `--segment-start-padding 0.15` and `--segment-end-padding 0.25`. Padding into
