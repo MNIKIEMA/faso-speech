@@ -9,7 +9,7 @@ Synced **261 / 305** human review decisions from `tmp/verify-recuts/metadata_305
 into `data/processed/metadata_merged.csv` (`218` `accepted`, `41` `timing_mismatch`,
 `2` `rejected`, `44` remaining `needs_review` in `fulfulde-contes-vol2`).
 
-### Transcript / orthography fixes (pending application)
+### Transcript / orthography fixes (applied in `v2.1.0`)
 
 | Chunk ID | Current text | Suggested fix |
 | --- | --- | --- |

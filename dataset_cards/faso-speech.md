@@ -48,20 +48,48 @@ The first source family is Moore Burkina. Many records embed or link IPS
 app-builder pages hosted on `media.ipsapps.org`; those pages expose timing
 arrays, text blocks, audio URLs, and next-page links used during extraction.
 
-## Current Processed Totals (`v2.0.0`)
+## Current Processed Totals (`v2.1.0`)
 
-These totals describe the merged, cleaned, and filtered metadata
-(`metadata_merged_filtered.csv`) used for `v2.0.0`:
+These totals describe the merged, cleaned, alignment-audited, and filtered
+metadata (`metadata_merged_filtered.csv`) used for `v2.1.0`:
 
-| Language | Rows | Train / Validation | Raw Duration | Exported (Segmented) Duration | Rows shorter than 1.5s |
+| Language | Rows | Train / Validation | Raw Duration | Exported (Segmented) Duration | Rows shorter than 1.5s (raw) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| moore | 5,152 | 4,637 / 515 | 05:40:41.550 | 04:14:05.570 | 0 |
-| fulfulde | 1,623 | 1,461 / 162 | 02:16:40.420 | 01:45:24.250 | 0 |
-| dioula | 905 | 815 / 90 | 00:50:15.010 | 00:46:51.270 | 0 |
-| **Total published** | **7,680** | **6,913 / 767** | **08:47:36.980** | **06:46:21.090** | **0** |
-| french *(not published as a config)* | 187 | — | 00:12:40.670 | 00:11:36.290 | 0 |
+| moore | 5,019 | 4,517 / 502 | 05:29:02.979 | 03:52:41.799 | 34 |
+| fulfulde | 1,540 | 1,386 / 154 | 02:11:15.785 | 01:37:55.884 | 5 |
+| dioula | 843 | 759 / 84 | 00:47:24.599 | 00:44:08.639 | 0 |
+| **Total published** | **7,402** | **6,662 / 740** | **08:27:43.363** | **06:14:46.322** | **39** |
+| french *(not published as a config)* | 186 | — | 00:12:31.440 | — | 0 |
 
-### Changes since `v1.0.0`
+### Changes since `v2.0.0`
+
+- **Sample-accurate MP3 cutting**: fixed FFmpeg seeking in `cut_audio()` (`-ss`
+  after `-i`) and regenerated 1,472 locally affected WAVs (median leading
+  artificial silence `54.94 ms → 0.00 ms`) with refreshed segmentation.
+- **CTC forced-alignment audit & recovery (`preprocess align` / `realign`)**:
+  audited all 179 archived recordings (8,154 chunks) using
+  `aadel4/omniASR-CTC-300M-v2` + `easyaligner`, flagging previously unflagged
+  drifted/mismatched `candidate` clips (`312` out-of-bounds shifts, `185`
+  low-match clips). Re-cut `305` high-confidence drifted clips from archived
+  source MP3s and synced `261` human review decisions (`218` `accepted`, `41`
+  `timing_mismatch`, `2` `rejected`) — keeping `7,402` verified rows across the
+  three published configs.
+- **Zero-speech music-jingle fallback trimming**: updated export to fall back
+  to high-confidence `alignment_report.csv` speech spans whenever
+  `OnnxSpeechSegmenter` detects zero speech (e.g., short Mooré riddles after
+  instrumental jingles), removing ~19.5 minutes of leaked music/silence across
+  443 zero-speech clips.
+- **Selective, `omniASR`-gated Fulfuldé enhancement (`preprocess enhance`)**:
+  screened usable Fulfuldé clips acoustically (`561` clean studio clips
+  untouched) and denoised degraded recordings with
+  `nvidia/NVIDIA-NemotronLabs-RE-USE` gated by before/after `omniASR` similarity
+  and CTC log-probability (`785` kept, `194` rejected to protect phonemes; mean
+  SNR `+33` to `+57 dB` and higher `omniASR` similarity across all 3 Fulfuldé
+  catalogs), followed by re-segmentation.
+- **Manual transcript fixes**: applied 4 Mooré orthography fixes from human
+  review.
+
+### Changes in `v2.0.0` (from `v1.0.0`)
 
 - **Short-chunk merging (`preprocess merge-short`)**: consecutive same-language
   blocks under 1.5 s are merged (gap `<= 0.5 s`, total `<= 30 s`) using
@@ -124,7 +152,14 @@ print(ds["train"][0]["audio"])
 The dataset is distributed as embedded Hugging Face `Audio(decode=False)`
 examples. When segment metadata was available during preparation, only detected
 speech ranges were embedded, with small padding around speech to avoid clipping
-words. Rows without segment metadata keep their original chunk audio.
+words. When segment metadata detected zero speech on a chunk (such as short
+utterances preceded by instrumental jingles), export fell back to
+high-confidence forced-alignment spans from `alignment_report.csv`
+(`char_similarity >= 0.40`, `mean_log_prob >= -3.5`, `>= 0.25 s`). Degraded
+Fulfuldé clips (`SNR <= 38 dB`, noise floor `>= -55 dB`, or clipping) were
+selectively enhanced with `nvidia/NVIDIA-NemotronLabs-RE-USE` only when
+before/after `omniASR` similarity and log-probability passed the phoneme gate.
+Rows without segment or alignment ranges keep their original chunk audio.
 
 Preparation used the following default padding and merge behavior:
 
