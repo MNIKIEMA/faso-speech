@@ -4,11 +4,8 @@ language:
   - mos
   - dyu
   - ff
-  - fr
 task_categories:
   - automatic-speech-recognition
-task_ids:
-  - speech-recognition
 pretty_name: Faso Speech
 tags:
   - audio
@@ -35,8 +32,8 @@ The current target languages are:
 - Dioula
 - Fulfulde
 
-French rows are preserved when they appear in the processed source material,
-mostly as translation or supporting content.
+French glosses and translations appearing in the source pages are separated
+during local preprocessing and are not included in the published dataset.
 
 ## Dataset Summary
 
@@ -59,7 +56,6 @@ metadata (`metadata_merged_filtered.csv`) used for `v2.1.0`:
 | fulfulde | 1,540 | 1,386 / 154 | 02:11:15.785 | 01:37:55.884 | 5 |
 | dioula | 843 | 759 / 84 | 00:47:24.599 | 00:44:08.639 | 0 |
 | **Total published** | **7,402** | **6,662 / 740** | **08:27:43.363** | **06:14:46.322** | **39** |
-| french *(not published as a config)* | 186 | — | 00:12:31.440 | — | 0 |
 
 ### Changes since `v2.0.0`
 
