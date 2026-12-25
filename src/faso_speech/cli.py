@@ -25,6 +25,15 @@ from faso_speech.alignment import (
 )
 from faso_speech.archive import archive_entries
 from faso_speech.catalog import list_entries
+from faso_speech.enhancement import (
+    DEFAULT_ENHANCE_MODEL,
+    DEFAULT_MAX_LOGP_DROP,
+    DEFAULT_MAX_SIM_DROP,
+    DEFAULT_MAX_SNR_DB,
+    DEFAULT_MIN_CLIP_PCT,
+    DEFAULT_MIN_NOISE_DB,
+    enhance_metadata,
+)
 from faso_speech.extraction import extract_timed
 from faso_speech.processing.segment import DeviceOption
 from faso_speech.processing.segment_processed import segment_processed_tree
@@ -409,6 +418,119 @@ def preprocess_realign(
         end_padding=end_padding,
         target_status=target_status,
         audio_format=audio_format,
+        limit=limit,
+        dry_run=dry_run,
+    )
+    typer.echo(" ".join(f"{key}={value}" for key, value in stats.items()))
+
+
+@preprocess_app.command("enhance")
+def preprocess_enhance(
+    metadata: Annotated[
+        Path,
+        typer.Option("--metadata", help="Metadata CSV to selectively enhance."),
+    ] = Path("data/processed/metadata_merged.csv"),
+    report: Annotated[
+        Path,
+        typer.Option("--report", help="Output CSV summarizing selective enhancement decisions."),
+    ] = Path("data/processed/enhancement_report.csv"),
+    output_dir: Annotated[
+        Path | None,
+        typer.Option("--output-dir", help="Processed tree root for enhanced_chunks/."),
+    ] = None,
+    enhance_model: Annotated[
+        str,
+        typer.Option("--enhance-model", help="Hugging Face speech enhancement model ID."),
+    ] = DEFAULT_ENHANCE_MODEL,
+    align_model: Annotated[
+        str,
+        typer.Option("--align-model", help="CTC ASR model ID for before/after phoneme gate."),
+    ] = DEFAULT_ALIGN_MODEL,
+    device: Annotated[
+        DeviceOption,
+        typer.Option("--device", help="Execution device: auto, cpu, cuda."),
+    ] = "auto",
+    language: Annotated[list[str] | None, typer.Option("--language")] = None,
+    content_type: Annotated[list[str] | None, typer.Option("--content-type")] = None,
+    catalog_id: Annotated[list[str] | None, typer.Option("--catalog-id")] = None,
+    record_id: Annotated[list[str] | None, typer.Option("--record-id")] = None,
+    status: Annotated[
+        list[str] | None,
+        typer.Option("--status", help="Statuses to consider. Default: candidate, accepted."),
+    ] = None,
+    max_snr_db: Annotated[
+        float,
+        typer.Option("--max-snr-db", help="Enhance clips with SNR <= this threshold (dB)."),
+    ] = DEFAULT_MAX_SNR_DB,
+    min_noise_db: Annotated[
+        float,
+        typer.Option(
+            "--min-noise-db",
+            help="Enhance clips with 10th-percentile noise floor >= this threshold (dB).",
+        ),
+    ] = DEFAULT_MIN_NOISE_DB,
+    min_clip_pct: Annotated[
+        float,
+        typer.Option("--min-clip-pct", help="Enhance clips with clipping >= this percentage."),
+    ] = DEFAULT_MIN_CLIP_PCT,
+    force_all: Annotated[
+        bool,
+        typer.Option("--force-all", help="Bypass acoustic screening and test all matched clips."),
+    ] = False,
+    verify_asr: Annotated[
+        bool,
+        typer.Option(
+            "--verify-asr/--no-verify-asr",
+            help="Gate kept enhanced clips using before/after omniASR similarity and log-prob.",
+        ),
+    ] = True,
+    max_sim_drop: Annotated[
+        float,
+        typer.Option("--max-sim-drop", help="Reject enhancement if ASR similarity drops more."),
+    ] = DEFAULT_MAX_SIM_DROP,
+    max_logp_drop: Annotated[
+        float,
+        typer.Option("--max-logp-drop", help="Reject enhancement if CTC log-prob drops more."),
+    ] = DEFAULT_MAX_LOGP_DROP,
+    apply_metadata: Annotated[
+        bool,
+        typer.Option(
+            "--apply-metadata",
+            help="Point metadata chunk_audio to kept enhanced WAVs and clear stale segments.",
+        ),
+    ] = False,
+    refresh: Annotated[
+        bool,
+        typer.Option("--refresh", help="Re-enhance clips even if an enhanced WAV already exists."),
+    ] = False,
+    limit: Annotated[int, typer.Option("--limit", help="Maximum candidate clips to enhance.")] = 0,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Screen clips acoustically without loading GPU models."),
+    ] = False,
+) -> None:
+    """Selectively enhance noisy clips with NVIDIA RE-USE, gated by omniASR similarity."""
+    stats = enhance_metadata(
+        metadata_path=metadata,
+        report_path=report,
+        output_dir=output_dir,
+        enhance_model_id=enhance_model,
+        align_model_id=align_model,
+        device=device,
+        languages=set(language or []),
+        content_types=set(content_type or []),
+        catalog_ids=set(catalog_id or []),
+        record_ids=set(record_id or []),
+        statuses=set(status) if status else None,
+        max_snr_db=max_snr_db,
+        min_noise_db=min_noise_db,
+        min_clip_pct=min_clip_pct,
+        force_all=force_all,
+        verify_asr=verify_asr,
+        max_sim_drop=max_sim_drop,
+        max_logp_drop=max_logp_drop,
+        apply_metadata=apply_metadata,
+        refresh=refresh,
         limit=limit,
         dry_run=dry_run,
     )
