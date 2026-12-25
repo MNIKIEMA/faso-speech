@@ -3,6 +3,64 @@
 CTC forced alignment and timing-drift detection (`src/faso_speech/alignment.py`,
 `faso-speech preprocess align`, `faso-speech preprocess realign`).
 
+## How alignment works and computed scores
+
+### Alignment pass (`EasyAlignerCTCBackend`)
+
+1. **Audio slicing & resampling**:
+   - `--mode record` (default): slices each archived `source_audio` around
+     `[min_start - 5.0 s, max_end + 5.0 s]` via FFmpeg output seek (`16 kHz` mono)
+     and aligns all chronologically ordered blocks of the record together (including
+     interleaved French rows) with leading/trailing wildcards.
+   - `--mode chunk`: aligns each individual `chunk_audio` WAV with wildcards enabled
+     (useful with `--only-zero-speech` to locate speech spans inside music-padded clips).
+2. **Windowed CTC emissions**: audio is split into unpadded `30 s` windows, run
+   through `aadel4/omniASR-CTC-300M-v2`, converted with `log_softmax`, and
+   concatenated along time (`T` frames). Avoiding zero-padding prevents short clips
+   from stretching past `30 s`.
+3. **Target encoding & wildcards**: each transcript is NFKC-normalized, lowercased,
+   stripped of punctuation (`[^\w\s]`), and filtered to characters present in the
+   10,288-token vocabulary (separated by the model word-boundary token). When
+   wildcards are enabled, a synthetic wildcard column is appended at
+   `star_id = vocab_size` (`10288`) with constant log-probability `star_log_prob = -2.5`
+   (avoiding collision with the existing `'*'` token at ID `7368`).
+4. **Forced alignment & span mapping**: runs `torchaudio.functional.forced_align`
+   (falling back to CPU if emissions exceed `800 MB`) and maps token frames back to
+   words via `easyaligner.alignment.pytorch.get_word_spans`. Frame indices convert to
+   seconds with `offset_seconds + (frame * (len(audio) / num_frames)) / 16000`.
+
+### Scores in `alignment_report.csv`
+
+| Column | Formula / meaning |
+| --- | --- |
+| `aligned_start`, `aligned_end`, `aligned_duration` | First-word start to last-word end of the block (seconds) |
+| `start_drift`, `end_drift` | `aligned_start - orig_start`, `aligned_end - orig_end` (signed seconds) |
+| `max_drift` | `max(|start_drift|, |end_drift|)` |
+| `boundary_spill` | `max(0, orig_start - aligned_start, aligned_end - orig_end)` — seconds the aligned speech spills *outside* `[orig_start, orig_end]` |
+| `iou` | Temporal intersection-over-union `inter / union` of `[orig_start, orig_end]` and `[aligned_start, aligned_end]` in `[0, 1]` |
+| `mean_log_prob` | Frame-length-weighted average of CTC `forced_align` character-span log-probabilities across the block (`sum(span.score * len(span)) / total_frames`) |
+| `char_similarity` | `difflib.SequenceMatcher(None, ref, hyp).ratio()` in `[0, 1]` between normalized reference `text` and greedy `argmax` CTC decode over `[first_frame - 2 : last_frame + 2]` |
+| `greedy_text` | Greedy `argmax` CTC transcript decoded over the aligned frame window |
+| `drift_flags` | Pipe-separated flags (`timing_shift`, `in_bounds_margin`, `low_score`, `low_similarity`, or error like `unalignable` / `empty_text`) |
+
+### Decision thresholds
+
+- **Flagging (`--flag-metadata`, `candidate` rows only)**:
+  - `timing_shift` → sets `status = timing_mismatch` when `boundary_spill >= 1.0 s`
+    or `iou == 0.0`.
+  - `in_bounds_margin` → informational only (never flags) when in-bounds
+    (`boundary_spill < 1.0 s`) but `max_drift >= 1.0 s` or `iou < 0.5`.
+  - `low_score` (`mean_log_prob < -4.0`), `low_similarity` (`char_similarity < 0.35`
+    with `>= 4` normalized reference chars), or alignment error → sets
+    `status = needs_review`.
+- **Re-cutting (`preprocess realign`)**: re-cuts `timing_mismatch` rows from
+  `data/raw_sources/` into `realigned_chunks/chunks/` with `0.15 s` start / `0.20 s`
+  end padding when `char_similarity >= 0.70`, `mean_log_prob >= -2.5`, and aligned
+  duration is within `0.4–30.0 s`.
+- **Zero-speech export fallback (`scripts/export_hf_audio_arrow.py`)**: trims
+  zero-speech `.segments.csv` rows to the padded aligned span when
+  `char_similarity >= 0.40`, `mean_log_prob >= -3.5`, and aligned duration `>= 0.25 s`.
+
 ## 2026-12-24 (2) — Add `preprocess realign` and zero-speech export fallback
 
 - Added `faso-speech preprocess realign` (`realign_from_report()` in

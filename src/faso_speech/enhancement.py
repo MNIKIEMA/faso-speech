@@ -32,6 +32,7 @@ from faso_speech.models import RecordStatus
 from faso_speech.processing.segment_processed import resolve_path, row_matches_filters
 
 DEFAULT_ENHANCE_MODEL = "nvidia/NVIDIA-NemotronLabs-RE-USE"
+DEFAULT_ENHANCE_REVISION = "31f82f2efad1095034492f236e8dac9239ba713b"
 DEFAULT_ENHANCE_CONFIG = "recipes/USEMamba_30x1_lr_00002_norm_05_vq_065_nfft_320_hop_40_NRIR_012_pha_0005_com_04_early_001.yaml"
 DEFAULT_MAX_SNR_DB = 38.0
 DEFAULT_MIN_NOISE_DB = -55.0
@@ -383,6 +384,7 @@ class ReuseEnhancerBackend:
         self,
         *,
         model_id: str = DEFAULT_ENHANCE_MODEL,
+        revision: str | None = None,
         device: DeviceOption = "auto",
     ) -> None:
         try:
@@ -414,9 +416,15 @@ class ReuseEnhancerBackend:
             except ImportError:
                 sys.modules["mamba_ssm"] = _build_mamba_fallback_module()
 
+        resolved_revision = (
+            revision
+            if revision is not None
+            else (DEFAULT_ENHANCE_REVISION if model_id == DEFAULT_ENHANCE_MODEL else None)
+        )
         repo_dir = Path(
             snapshot_download(
                 model_id,
+                revision=resolved_revision,
                 allow_patterns=[
                     "config.json",
                     "model.safetensors",
